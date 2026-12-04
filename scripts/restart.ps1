@@ -1,0 +1,34 @@
+﻿param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
+$home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+$logDir = Join-Path $env:USERPROFILE '.dsh-restart'
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$log = Join-Path $logDir 'restart.log'
+function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
+$name = 'DeepSeek Harness'
+
+Say "收到重启请求：延迟 ${DelaySeconds}s，原因='$Reason'"
+if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; return }
+
+$procs = Get-Process -Name $name -ErrorAction SilentlyContinue
+if ($procs) {
+    Say ("请求优雅关闭 " + @($procs).Count + " 个进程")
+    foreach ($p in @($procs)) { try { [void]$p.CloseMainWindow() } catch { } }
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }
+    $left = Get-Process -Name $name -ErrorAction SilentlyContinue
+    if ($left) {
+        Say ("仍有 " + @($left).Count + " 个未退出，强制结束（Electron 被杀可能弹错误框，属已知限制）")
+        foreach ($p in @($left)) { try { $p.Kill() } catch { } }
+    }
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }
+    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Say '仍有进程残留，放弃拉起（避免双实例）'; return }
+}
+Say '进程已全部退出'
+
+$when = (Get-Date).AddSeconds($DelaySeconds)
+$act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $RelaunchScript + '" -Reason "' + $Reason + '"')
+$trg = New-ScheduledTaskTrigger -Once -At $when
+Register-ScheduledTask -TaskName 'DshRelaunchOnce' -Action $act -Trigger $trg -Force -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) | Out-Null
+Say ("已登记一次性任务 DshRelaunchOnce，计划 " + $when.ToString('HH:mm:ss') + " 拉起")
+Say '脚本结束'
