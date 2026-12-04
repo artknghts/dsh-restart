@@ -1,0 +1,11 @@
+{
+  "name": "dsh-restart",
+  "version": "0.1.0",
+  "description": "让 AI 自己重启 DSH：注册 restart_dsh 工具，命令行卡死时或插件安装后不必手动重启 DSH。",
+  "type": "module",
+  "main": "./index.js",
+  "files": ["index.js", "define-tool.js", "dsh.plugin.json", "cordis.patch.yml", "scripts/"],
+  "keywords": ["dsh", "dsh-plugin", "restart", "reload", "windows"],
+  "license": "MIT",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
