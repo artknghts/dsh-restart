@@ -249,6 +249,7 @@ turn-stopping 到达；armed=yes
 | 重启后弹一个 Electron 错误对话框 | 5 秒内不肯优雅退出被强杀 | Electron 的行为，不是插件能控制的；0.3.11 起可用 `gracefulWaitSec` 放宽体面退出的等待时间 |
 | 找不到日志文件 | `$DSH_HOME` 没设 | 没设时落到 `%USERPROFILE%\.dsh\restart-dsh.log`；插件与脚本都按 `$DSH_HOME` 定位，两边要一致 |
 | 日志里中文全是乱码 | `.ps1` 编码不对 | 任何改动过的 `.ps1` 必须存成 **UTF-8 with BOM**，否则 PowerShell 5.1 按 ANSI 读 |
+
 ## 已知限制
 
 - 仅 Windows（依赖 PowerShell 与计划任务）。
