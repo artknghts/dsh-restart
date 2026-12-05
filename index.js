@@ -13,7 +13,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const RESTART_PS1 = join(here, 'scripts', 'restart.ps1');
 const RELAUNCH_PS1 = join(here, 'scripts', 'relaunch.ps1');
 
-// 已武装但尚未触发的重启请求（每次只会有一个）
 let armed = null;
 
 function spawnRestart(delaySeconds, reason) {
@@ -26,18 +25,18 @@ function spawnRestart(delaySeconds, reason) {
   child.unref();
 }
 
-const CHECKLIST = [
-  '① 要交付的东西已经写进文件（不是只在你脑子里）',
-  '② 这一轮想对用户说的话已经写完（重启会掐断未发出的回复）',
-  '③ 待执行记录（pending）已经准备好，重启后能据此接着做',
+const PERMIT = [
+  ['dataSaved', '要交付的东西都已落盘（本次没有需要落盘的内容，签 true 也算合规）'],
+  ['outputDone', '这一轮要说的话已写完（重启会掐断未发出的回复）'],
+  ['pendingWritten', '已经判断过要不要留接续记录：需要就写了，不需要也签 true'],
 ];
 
-function checklistText() {
-  return '调用 restart_dsh 前必须逐项确认：\n' + CHECKLIST.join('\n');
+function permitText() {
+  return '这是一张工作票：三项由调用者自检后签字，不是机器核对事实。\n'
+    + PERMIT.map((p, i) => ('  ' + (i + 1) + ') ' + p[0] + ' — ' + p[1])).join('\n');
 }
 
 export function apply(ctx) {
-  // 启动时：把上次留下的待执行顶进工作区 AGENTS.md（幂等）
   let startupNote = '';
   try {
     const rec = readPending();
@@ -50,7 +49,6 @@ export function apply(ctx) {
     process.stderr.write('[dsh-restart] 启动检查待执行失败：' + (err && err.message ? err.message : err) + '\n');
   }
 
-  // 关键：只在"本回合即将结束"时才真正重启，避免半道掐断输出
   ctx.on('agent/turn-stopping', () => {
     if (!armed) return;
     const a = armed;
@@ -66,47 +64,58 @@ export function apply(ctx) {
   ctx.tools.register(defineToolCompat({
     name: 'restart_dsh',
     description:
-      '在本回合【结束时】重启本机 DSH。它不会立刻动手：调用只做"武装"，等 agent/turn-stopping（本回合收尾）后 5 秒才关进程并拉起新实例，'
-      + '所以回复能正常发出。调用前必须先过三项检查（参数 dataSaved/outputDone/pendingWritten 全部 true 才会受理）：'
-      + CHECKLIST.join('；') + '。'
-      + 'pending 会写进 DSH_HOME/restart-pending.json，并在重启后出现在工作区 AGENTS.md 顶部，供下一轮接着做。',
+      '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 5 秒才关进程并拉起新实例，回复能正常发出。'
+      + '调用等价于签一张工作票——三项（dataSaved / outputDone / pendingWritten）必须由你自检后全部签 true；'
+      + '某次本来就不需要落盘或不需要接续记录时，照样签 true（判断过、结论是"不需要"，与"没做"不同）。'
+      + 'pending 可选：判定需要接续就写清楚；判定不需要就留空，会在记录里写明"本次无需接续"。',
     parameters: {
-      pending: { type: 'string', description: '重启后要接着做的事（必填，建议 3-5 行）' },
-      dataSaved: { type: 'boolean', description: '确认①：要交付的东西已写进文件' },
-      outputDone: { type: 'boolean', description: '确认②：本轮要说的话已写完' },
-      pendingWritten: { type: 'boolean', description: '确认③：待执行记录已写好' },
-      reason: { type: 'string', description: '为什么重启，会写进日志与待执行记录' },
-      cwd: { type: 'string', description: '把待执行写进哪个工作区的 AGENTS.md，默认当前工作目录' },
+      dataSaved: { type: 'boolean', description: '工作票第1项：要交付的都已落盘，或本次无需落盘' },
+      outputDone: { type: 'boolean', description: '工作票第2项：本轮要说的话已写完' },
+      pendingWritten: { type: 'boolean', description: '工作票第3项：已判断过接续需求，需要就写了、不需要也算签过' },
+      pending: { type: 'string', description: '需要接续时写清楚下一步；判定不需要可留空' },
+      reason: { type: 'string', description: '为什么重启，写进日志' },
+      cwd: { type: 'string', description: '把接续写进哪个工作区的 AGENTS.md，默认当前工作目录' },
     },
     output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
     execute: async (args = {}) => {
-      const flags = [args.dataSaved, args.outputDone, args.pendingWritten];
-      if (!flags.every((v) => v === true)) {
-        return { text: '拒绝武装：三项检查没有全部确认。\n' + checklistText() + '\n\n补齐 dataSaved / outputDone / pendingWritten 都为 true 后再调用。' };
+      const signed = {
+        dataSaved: args.dataSaved === true,
+        outputDone: args.outputDone === true,
+        pendingWritten: args.pendingWritten === true,
+      };
+      const missing = Object.keys(signed).filter((k) => signed[k] !== true);
+      if (missing.length > 0) {
+        return { text: '拒绝武装：工作票没有签全（缺 ' + missing.join(', ') + '）。\n' + permitText() };
       }
       const pendingText = String(args.pending || '').trim();
-      if (pendingText === '') {
-        return { text: '拒绝武装：pending 不能为空——重启后没有它，下一轮就不知道该接着做什么。' };
-      }
+      const needContinuation = pendingText !== '';
       const reason = String(args.reason || '');
       const cwd = String(args.cwd || process.cwd());
-      const rec = writePending({ pending: pendingText, reason, cwd });
-      const w = ensureAgentsBlock(cwd, rec);
+      const finalPending = needContinuation ? pendingText : '（本次重启：判定无需接续。上一轮的上下文请查阅对话记录。）';
+      let rec; let w;
+      try { rec = writePending({ pending: finalPending, reason, cwd }); }
+      catch (e) { return { text: '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）' }; }
+      try { w = ensureAgentsBlock(cwd, rec); }
+      catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
+      const now = new Date().toISOString();
       const lines = [
-        '已武装重启：本回合结束（turn-stopping）后 5 秒执行。',
-        '待执行已写入 ' + rec.path + '（' + pendingText.length + ' 字）',
-        w.ok ? ('并注入 ' + w.file + '，重启后新会话一进来就能看到。') : ('但注入 AGENTS.md 失败：' + w.reason),
-        '若在回合结束前反悔：调用 pending_clear 即可撤销武装并清掉记录。',
+        '工作票已签（' + now + '）',
+        '  [x] dataSaved',
+        '  [x] outputDone',
+        '  [x] pendingWritten',
+        needContinuation ? '接续：已写入 ' + rec.path : '接续：判定无需接续（记录中已注明）',
+        w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason),
+        '已武装：本回合 turn-stopping 后 5 秒执行；反悔请调用 pending_clear。',
       ];
-      if (startupNote) lines.push('（启动时另有一条提示：' + startupNote + '）');
+      if (startupNote) lines.push('（启动提示：' + startupNote + '）');
       return { text: lines.join('\n') };
     },
   }));
 
   ctx.tools.register(defineToolCompat({
     name: 'pending_read',
-    description: '读上一次重启前留下的"待执行"。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
+    description: '读上一次重启留下的接续记录。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
     parameters: { clear: { type: 'boolean', description: '读完后是否清除，默认 false' } },
     output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
     execute: async (args = {}) => {
@@ -124,7 +133,7 @@ export function apply(ctx) {
 
   ctx.tools.register(defineToolCompat({
     name: 'pending_clear',
-    description: '撤销尚未触发的重启武装，并清掉待执行记录与 AGENTS.md 里那段标记块。',
+    description: '撤销尚未触发的重启武装，并清掉接续记录与 AGENTS.md 里那段标记块。',
     parameters: {},
     output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
     execute: async () => {
@@ -133,9 +142,8 @@ export function apply(ctx) {
       const rec = readPending();
       const had = clearPending();
       const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());
-      const parts = [];
-      parts.push(wasArmed ? '已撤销重启武装。' : '当前没有已武装的重启。');
-      parts.push(had ? ('待执行记录已清；AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason))) : '本来就没有待执行记录。');
+      const parts = [wasArmed ? '已撤销重启武装。' : '当前没有已武装的重启。'];
+      parts.push(had ? ('接续记录已清；AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason))) : '本来就没有接续记录。');
       return { text: parts.join(' ') };
     },
   }));
