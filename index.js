@@ -354,7 +354,7 @@ export function apply(ctx) {
   registerOpenDirRoute(ctx);
   registerBalanceRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); mkdirSync(join(restartRoot(), 'scripts'), { recursive: true }); } catch {}
-  setTimeout(() => { refreshLiveBalance(ctx); }, 2000);
+  [2000, 8000, 20000, 60000].forEach((ms) => setTimeout(() => { if (!liveBalance || !liveBalance.ok) refreshLiveBalance(ctx); }, ms));
   if (liveTimer) clearInterval(liveTimer);
   liveTimer = setInterval(() => { refreshLiveBalance(ctx); }, 600000);
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
