@@ -77,8 +77,14 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   "preDelaySec": 10,
   "relaunchDelaySec": 20,
   "gracefulWaitSec": 5,
-  "restoreDraft": "off",
+  "restoreDraft": "light",
+  "restoreDefaultText": "已重启",
   "autoSubmit": "off",
+  "autoSubmitValleyOnly": "off",
+  "budgetYuan": 20,
+  "costPerRoundYuan": 0.5,
+  "balanceYuan": 20,
+  "lowBalanceStopYuan": 3,
   "pendingTtlHours": 6,
   "exePath": "D:\\deepseek H\\DeepSeek Harness.exe",
   "pendingPath": ""
@@ -86,13 +92,19 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 ```
 
 | 字段 | 默认 | 说明 |
-|---|---|---|
+| --- | --- | --- |
 | `preDelaySec` | 10 | 前摇：回复发完之后等多久再关进程 |
 | `relaunchDelaySec` | 20 | 后摇：进程死透之后隔多久拉起 |
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
-| `restoreDraft` | `off` | 重启后把接续写回输入框：`off` / `light`（框里已有字就跳过）/ `full`（覆盖整框）。**0.4.0 起生效** |
-| `pendingTtlHours` | 6 |
-| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 | 接续记录多久算过期 |
+| `restoreDraft` | `light` | 接续文件回填强度：`off`（不回填）/ `default`（默认值回填）/ `light`（轻量回填：框里已有字就跳过）/ `full`（全量回填：覆盖整框）。**0.4.0 起生效，0.6.0 改名并加 `off`/`default`** |
+| `restoreDefaultText` | `已重启` | 选 `default` 档时写进框里的那句话 |
+| `pendingTtlHours` | 6 | 接续记录多久算过期（过期不再回填） |
+| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
+| `autoSubmitValleyOnly` | `off` | 仅谷时自动执行：`on` 时 09:00-18:00 不自动发送（只回填）。**0.6.0 起** |
+| `budgetYuan` | 0 | 自动发送累计估算上限（元）：0 = 不限，超了记 `BUDGET_STOP` 不再发送。**0.5.0 起** |
+| `costPerRoundYuan` | 0.5 | 每轮估算值，用于上面那个累计，不是真账单 |
+| `balanceYuan` | 0 | 你手填的当前余额（元）；宿主不给插件余额数据，只能手填。**0.6.0 起** |
+| `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 <= 阈值就停自动发送，0 = 关。**0.6.0 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
 
@@ -250,8 +262,8 @@ turn-stopping 到达；armed=yes
 | 工具调用返回一片空白、没有回执 | 回执渲染 bug | v0.3.8 及更早：`render` 把参数当成了结果。升级到 **0.3.9+** |
 | 日志出现 `缺少 -RelaunchScript，放弃` | 脚本是手工跑的，没带拉起脚本 | 正常现象——手工跑要自己加 `-RelaunchScript scripts\relaunch.ps1`。正式用法是调用 `restart_dsh` |
 | 日志有 `收到重启请求` 但进程没关 | 关不掉 | 可能是权限不够（DSH 以管理员身份跑时普通 PowerShell 关不了），管理员权限手动退出一次 |
-| 进程关了，但没再起来 | 拉起这一步失败 | 查任务：`schtasks /Query /TN DshRelaunchOnce /V /FO LIST`。最常见原因是 exe 路径不对——默认写死 `D:\deepseek H\DeepSeek Harness.exe`，装在别处要改 `scripts\relaunch.ps1` |
-| 重启后弹一个 Electron 错误对话框 | 5 秒内不肯优雅退出被强杀 | Electron 的行为，不是插件能控制的；下一版会把体面退出时间做成可调 |
+| 进程关了，但没再起来 | 拉起这一步失败 | 查任务：`schtasks /Query /TN DshRelaunchOnce /V /FO LIST`。最常见原因是 exe 路径不对——默认是 `D:\deepseek H\DeepSeek Harness.exe`；0.3.11 起改配置文件里的 `exePath` 即可，不必碰 `relaunch.ps1` |
+| 重启后弹一个 Electron 错误对话框 | 5 秒内不肯优雅退出被强杀 | Electron 的行为，不是插件能控制的；0.3.11 起可用 `gracefulWaitSec` 放宽体面退出的等待时间 |
 | 找不到日志文件 | `$DSH_HOME` 没设 | 没设时落到 `%USERPROFILE%\.dsh\restart-dsh.log`；插件与脚本都按 `$DSH_HOME` 定位，两边要一致 |
 | 日志里中文全是乱码 | `.ps1` 编码不对 | 任何改动过的 `.ps1` 必须存成 **UTF-8 with BOM**，否则 PowerShell 5.1 按 ANSI 读 |
 ## 已知限制
@@ -262,6 +274,8 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.6.0**：默认档位更顺手（`restoreDraft` 默认 `light`）；「接续文件回填强度」四档（不回填 / 默认值回填 / 轻量回填 / 全量回填）；新增「默认回填文字」「仅谷时自动执行」「当前余额 + 低余额停止」「恢复默认设置」按钮；`POST /dsh-restart/config` 支持 `{ "reset": true }`。
+- **0.5.0**：设置页多出「自动重启」一节（前摇/后摇/体面等待/接续过期/回填强度/自动发送/总开销上限/每轮估算/接续路径/点星），配置读写接口 `GET`·`POST /dsh-restart/config`。
 - **0.4.1**：回填之后可以自动敲回车（`autoSubmit`，默认关），带防循环闸：30 分钟内最多自动发 2 次、12 小时内同样内容不重发。
 - **0.4.0**：客户端半真正干活了——重启后把接续写回输入框（`restoreDraft` = off / light / full），写完自动清记录；node 半开了同源只读接口 `GET /dsh-restart/pending`，跨站 origin 一律 403。
 - **0.3.13**：客户端半探针实跑通过（重启后 20 秒在 leveldb 里留下 `DSHRESTART_PROBE_OK`），证明插件能被界面侧加载。

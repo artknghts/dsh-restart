@@ -1,6 +1,6 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
-import { readConfig, saveConfig } from './lib/config.mjs';
+import { readConfig, saveConfig, DEFAULTS } from './lib/config.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -94,8 +94,12 @@ function registerPendingRoute(ctx) {
       pluginVersion: pluginVersion(),
       restoreDraft: cfg.restoreDraft,
       autoSubmit: cfg.autoSubmit,
+      autoSubmitValleyOnly: cfg.autoSubmitValleyOnly,
+      restoreDefaultText: cfg.restoreDefaultText,
       pendingTtlHours: cfg.pendingTtlHours,
       budgetYuan: cfg.budgetYuan,
+      balanceYuan: cfg.balanceYuan,
+      lowBalanceStopYuan: cfg.lowBalanceStopYuan,
       costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
       pending: rec ? String(rec.pending || '') : '',
@@ -173,7 +177,7 @@ function registerConfigRoute(ctx) {
     req.on('end', () => {
       let body = {};
       try { body = JSON.parse(raw || '{}'); } catch (e) { return send(400, { error: 'JSON 解析失败' }); }
-      const r = saveConfig(body);
+      const r = body && body.reset === true ? saveConfig(DEFAULTS) : saveConfig(body);
       log('设置面板保存配置：ok=' + r.ok + (r.ok ? '，文件=' + r.config.configPath : '，错误=' + r.error));
       if (!r.ok) return send(400, { error: r.error });
       return send(200, { ok: true, config: r.config, path: r.config.configPath });
