@@ -1,6 +1,6 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
-import { readConfig } from './lib/config.mjs';
+import { readConfig, saveConfig } from './lib/config.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -95,6 +95,8 @@ function registerPendingRoute(ctx) {
       restoreDraft: cfg.restoreDraft,
       autoSubmit: cfg.autoSubmit,
       pendingTtlHours: cfg.pendingTtlHours,
+      budgetYuan: cfg.budgetYuan,
+      costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
@@ -149,9 +151,57 @@ function registerPendingRoute(ctx) {
   attempt(0);
 }
 
+function registerConfigRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/config';
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    const method = String((req && req.method) || 'GET').toUpperCase();
+    if (method === 'GET') {
+      const cfg = readConfig();
+      return send(200, { config: cfg, path: cfg.configPath, configExists: cfg.configExists });
+    }
+    if (method !== 'POST') return send(405, { error: 'method not allowed' });
+    let raw = '';
+    req.on('data', (c) => { if (raw.length < 16384) raw += c; });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch (e) { return send(400, { error: 'JSON 解析失败' }); }
+      const r = saveConfig(body);
+      log('设置面板保存配置：ok=' + r.ok + (r.ok ? '，文件=' + r.config.configPath : '，错误=' + r.error));
+      if (!r.ok) return send(400, { error: r.error });
+      return send(200, { ok: true, config: r.config, path: r.config.configPath });
+    });
+    return undefined;
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册设置接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册设置接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（config）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('设置接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
 export function apply(ctx) {
   // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
   registerPendingRoute(ctx);
+  registerConfigRoute(ctx);
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
