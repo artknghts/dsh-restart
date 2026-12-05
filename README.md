@@ -279,12 +279,13 @@ turn-stopping 到达；armed=yes
 ## 已知限制
 
 - 仅 Windows（依赖 PowerShell 与计划任务）。
-- **只认 `agent/turn-stopping` 触发**：钩子没来就绝不自己动手（武装后 5 分钟没等到会撤掉武装并写日志），所以万一宿主某版本不发这个事件，重启就不会发生——这时候请手动重启，或再调用一次。早期的「20 秒定时兜底」已在 0.9.2 删除：它从调用工具那一刻起算，长回合会在回复还没写完时把进程掐掉。
+- **兜底不是盲杀**：`agent/turn-stopping` 没来时，20 秒后先核对「本回合的最终输出是否已落盘」（读会话日志里的 `turn/end` 或收尾 assistant 消息），确认落盘才动手；没落盘就每 5 秒再看，最多 10 分钟，等不到只撤武装、不杀进程。日志不可读（拿不到会话 id / 运行时没有 zstd）时退回只认钩子——这种情况下万一宿主不发事件，重启就不会发生，手动重启即可。
 - 如果 DSH 在 5 秒内不肯优雅退出，会被强杀；Electron 被强杀时可能弹出错误对话框（这是 Electron 的行为，不是本插件能控制的）。
 - 默认的可执行文件路径是 `D:\deepseek H\DeepSeek Harness.exe`，装在别处改配置文件里的 `exePath`（0.3.11 起），不必再动脚本。
 
 ## 版本要点
 
+- **0.9.3**：兜底保留，但改成「先核对输出」——20 秒后读会话日志（`$DSH_HOME\sessions\<工作区>\<会话>\session*.jsonl.zstd`，按 zstd 帧扫尾部 512KB），只有看到 `time > 武装时刻` 的 `turn/end` 或「只有 text、没有 tool-call」的收尾 assistant 消息，才认为 `outputDone` 成立并动手；没落盘每 5 秒再看，10 分钟等不到只撤武装。工作票的 `outputDone` 从此有机器证据，不再只靠自觉。
 - **0.9.2**：删掉「20 秒定时兜底」——它从调用工具那一刻起算，长回合会在回复还没生成完时把进程掐掉（2026-12-05 21:31 真发生了，日志里是「20 秒定时兜底（钩子没到）」）。现在只认 `agent/turn-stopping`；钩子 5 分钟不来就撤武装、只写日志，不关进程。另修工作区取错：之前只读 `header.meta.cwd`，拿到的是 `D:\.dsh\profiles\desktop`（启动目录），接续记录被写进 profile 的 `AGENTS.md`，工作区里看不见；现在按 `session.cwd → header.cwd → header.meta.cwd → exec.cwd` 依次取，并拒绝 profiles 目录，取到哪个字段会写进日志。
 - **0.9.1**：设置页加「版本 + 检查更新」——读 GitHub 的 `releases/latest` 和本机版本比，有新版给下载地址，本机比发布版新也直说；只查不下载。新增只读接口 `GET /dsh-restart/check-update`，`/dsh-restart/config` 的 GET 回包带上 `version`（面板不再靠写死的版本号）。
 - **0.9.0**：接续记录拆热备/冷备——热备默认 30 分钟（没超时无论回填档都读），超时自动转冷备、默认留 7 天、每天首次运行清过期；冷备只有用户明确说「读取接续文件」时才读（`pending_read({cold:true})`）。文件按会话分（`pending\hot\<会话>.json` / `pending\cold\`），旧的单文件自动迁移；同一工作区的多条记录合并进一个 `AGENTS.md` 标记块。

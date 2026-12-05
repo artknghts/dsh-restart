@@ -1,7 +1,8 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
 import { readConfig, saveConfig, DEFAULTS, resolvePendingPath, restartRoot } from './lib/config.mjs';
-import { appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
@@ -53,8 +54,74 @@ function execContext(exec) {
   };
 }
 
-function pluginVersion() {
-  try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
+// ── 兜底核对：本回合的最终输出到底有没有真的落盘 ───────────────────────────
+// 用户 2026-12-05 21:42 的判定：兜底不能删；正确的顺序是「输出做完 → 工作票成立 → 才动手」。
+// 工作票三项里 dataSaved / pendingWritten 能核验，outputDone 以前只能靠自觉。
+// 这里把它接到会话日志上：DSH 每轮都把记录追加进 session.v4.jsonl.zstd，
+// 找到 time > 武装时刻 的「最终输出」才算输出做完：
+//   · turn/end；
+//   · 或 assistant/message 的内容里只有 text、没有 tool-call（这就是本回合的收尾消息）。
+// 读不到日志（没有 sessionId / 拿不到 zstd）就退回只等 turn-stopping，绝不盲杀。
+const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+const FALLBACK_FIRST_MS = 20 * 1000;
+const FALLBACK_INTERVAL_MS = 5 * 1000;
+const FALLBACK_MAX_MS = 10 * 60 * 1000;
+const zstd = (() => {
+  try { return createRequire(import.meta.url)('node:zlib'); } catch { return null; }
+})();
+
+function findSessionLog(sessionId) {
+  if (!sessionId) return '';
+  const root = join(dshHome(), 'sessions');
+  let dirs = [];
+  try {
+    dirs = readdirSync(root).filter((d) => {
+      try { return statSync(join(root, d)).isDirectory(); } catch { return false; }
+    });
+  } catch { return ''; }
+  for (const d of dirs) {
+    const dir = join(root, d, sessionId);
+    for (const f of ['session.v4.jsonl.zstd', 'session.jsonl.zstd']) {
+      const p = join(dir, f);
+      try { if (statSync(p).isFile()) return p; } catch {}
+    }
+  }
+  return '';
+}
+
+function finalOutputAfter(file, sinceMs) {
+  if (!file || !zstd || typeof zstd.zstdDecompressSync !== 'function') return false;
+  let buf;
+  try {
+    const size = statSync(file).size;
+    const start = Math.max(0, size - 512 * 1024);
+    buf = Buffer.alloc(size - start);
+    const fd = openSync(file, 'r');
+    try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+  } catch { return false; }
+  const offs = [];
+  for (let i = buf.indexOf(ZSTD_MAGIC, 0); i !== -1; i = buf.indexOf(ZSTD_MAGIC, i + 4)) offs.push(i);
+  for (let k = offs.length - 1; k >= 0; k--) {
+    const end = k + 1 < offs.length ? offs[k + 1] : buf.length;
+    let text = '';
+    try { text = zstd.zstdDecompressSync(buf.subarray(offs[k], end)).toString('utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      if (!j || !(j.time > sinceMs)) continue;
+      if (j.type === 'turn/end') return true;
+      if (j.type === 'assistant/message') {
+        const c = (j.data && j.data.message && j.data.message.content) || [];
+        const hasText = c.some((b) => b && b.type === 'text' && String(b.text || '').trim());
+        const hasTool = c.some((b) => b && b.type === 'tool-call');
+        if (hasText && !hasTool) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function pluginVersion() {  try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
   catch { return '?'; }
 }
 
@@ -92,8 +159,6 @@ function refreshLiveBalance(ctx) {
 
 let armed = null;
 let armTimer = null;
-// 武装之后等 turn-stopping 的上限；到点只撤武装，不杀进程（见下方注释）。
-const WATCHDOG_MS = 5 * 60 * 1000;
 
 function log(m) {
   try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {}
@@ -512,6 +577,7 @@ export function apply(ctx) {
     name: 'restart_dsh',
     description:
       '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 10 秒才关进程、再过 20 秒拉起新实例，回复能正常发出。'
+      + '兜底也保留：钩子没来时 20 秒后核对「本回合的最终输出是否已落盘」（读会话日志里的 turn/end 或收尾 assistant 消息），确认落盘才动手；没落盘就每 5 秒再看，最多 10 分钟，等不到只撤武装、不杀进程。'
       + '调用等价于签一张工作票——三项（dataSaved / outputDone / pendingWritten）必须由你自检后全部签 true；'
       + '某次本来就不需要落盘或不需要接续记录时，照样签 true（判断过、结论是"不需要"，与"没做"不同）。'
       + 'pending 可选：判定需要接续就写清楚；判定不需要就留空，会在记录里写明"本次无需接续"。',
@@ -549,18 +615,32 @@ export function apply(ctx) {
         w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
       }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
-      armed = { reason, cwd, at: Date.now() };
-      // 2026-12-05 21:31 事故：这里原来有个「20 秒盲兜底」——从调用工具那一刻起算，
-      // 长回合的回复还没生成完就先 fire，进程连人带回复一起被掐（日志里那条「20 秒定时兜底（钩子没到）」）。
-      // 工作票的 outputDone 是自签的、机器核验不了，所以这个兜底等于把唯一的真闸门绕过去了。
-      // 现在只认 agent/turn-stopping：它才是「本回合确实结束了」的硬信号。
-      // 钩子要是一直不来，就撤掉武装、只在日志里报错，绝不主动关进程。
+      armed = { reason, cwd, at: Date.now(), sessionId: ctxInfo.sessionId, logPath: '' };
+      // 兜底（保留，但不再盲杀）：20 秒后先核对「本回合的最终输出是否已落盘」。
+      // 没落盘就每 5 秒再看一次，直到 10 分钟；到点还没看到就撤武装、只记日志，进程不动。
+      // 这样即使 turn-stopping 钩子因为长回合来得晚，也不会在回复生成到一半时开枪。
       if (armTimer) clearTimeout(armTimer);
-      armTimer = setTimeout(() => {
+      const fallbackTick = () => {
         if (!armed) return;
-        armed = null;
-        log('武装超时：' + (WATCHDOG_MS / 1000) + ' 秒内没等到 turn-stopping 钩子，已撤掉武装，进程不动（这次不会自己重启了）。');
-      }, WATCHDOG_MS);
+        const a = armed;
+        if (!a.logPath) a.logPath = findSessionLog(a.sessionId);
+        const done = finalOutputAfter(a.logPath, a.at);
+        if (done) {
+          armed = null;
+          log('兜底核对通过：本回合最终输出已落盘（' + (a.logPath ? a.logPath : '日志不可读') + '），按兜底触发。');
+          fire(a.reason, '兜底（已核对输出落盘）');
+          return;
+        }
+        if (Date.now() - a.at > FALLBACK_MAX_MS) {
+          armed = null;
+          log('兜底放弃：' + (FALLBACK_MAX_MS / 60000) + ' 分钟内一直没等到最终输出落盘（日志=' + (a.logPath || '找不到') + '），撤掉武装，进程不动。');
+          return;
+        }
+        log('兜底核对：最终输出还没落盘，' + (FALLBACK_INTERVAL_MS / 1000) + ' 秒后再看。');
+        armTimer = setTimeout(fallbackTick, FALLBACK_INTERVAL_MS);
+        if (armTimer.unref) armTimer.unref();
+      };
+      armTimer = setTimeout(fallbackTick, FALLBACK_FIRST_MS);
       if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();
       const lines = [
@@ -570,7 +650,7 @@ export function apply(ctx) {
         '  [x] pendingWritten',
         needContinuation ? '接续：已写入 ' + rec.path : '接续：判定无需接续（记录中已注明）',
         w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason),
-        '已武装：本回合 turn-stopping 后 10 秒关进程、20 秒后拉起；反悔请调用 pending_clear。',
+        '已武装：turn-stopping 后 10 秒关进程、20 秒后拉起；若钩子没来，20 秒后先核对「最终输出是否已落盘」，确认落盘才动手，最多等 10 分钟，等不到只撤武装不杀进程。反悔请调用 pending_clear。',
       ];
       if (startupNote) lines.push('（启动提示：' + startupNote + '）');
       return lines.join('\n');
