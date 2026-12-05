@@ -1,5 +1,6 @@
 import { defineToolCompat } from './define-tool.js';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { readConfig, saveConfig, DEFAULTS, resolvePendingPath, restartRoot } from './lib/config.mjs';
 import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync, copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -13,6 +14,7 @@ import {
 import { usageReport, pendingCosts } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
 import { loadPriceBook } from './lib/pricing.mjs';
+import { finalOutputAfter } from './lib/final-output.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -65,13 +67,9 @@ function execContext(exec) {
 //   · turn/end；
 //   · 或 assistant/message 的内容里只有 text、没有 tool-call（这就是本回合的收尾消息）。
 // 读不到日志（没有 sessionId / 拿不到 zstd）就退回只等 turn-stopping，绝不盲杀。
-const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 const FALLBACK_FIRST_MS = 20 * 1000;
 const FALLBACK_INTERVAL_MS = 5 * 1000;
 const FALLBACK_MAX_MS = 10 * 60 * 1000;
-const zstd = (() => {
-  try { return createRequire(import.meta.url)('node:zlib'); } catch { return null; }
-})();
 
 function findSessionLog(sessionId) {
   if (!sessionId) return '';
@@ -90,38 +88,6 @@ function findSessionLog(sessionId) {
     }
   }
   return '';
-}
-
-function finalOutputAfter(file, sinceMs) {
-  if (!file || !zstd || typeof zstd.zstdDecompressSync !== 'function') return false;
-  let buf;
-  try {
-    const size = statSync(file).size;
-    const start = Math.max(0, size - 512 * 1024);
-    buf = Buffer.alloc(size - start);
-    const fd = openSync(file, 'r');
-    try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
-  } catch { return false; }
-  const offs = [];
-  for (let i = buf.indexOf(ZSTD_MAGIC, 0); i !== -1; i = buf.indexOf(ZSTD_MAGIC, i + 4)) offs.push(i);
-  for (let k = offs.length - 1; k >= 0; k--) {
-    const end = k + 1 < offs.length ? offs[k + 1] : buf.length;
-    let text = '';
-    try { text = zstd.zstdDecompressSync(buf.subarray(offs[k], end)).toString('utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue;
-      let j; try { j = JSON.parse(line); } catch { continue; }
-      if (!j || !(j.time > sinceMs)) continue;
-      if (j.type === 'turn/end') return true;
-      if (j.type === 'assistant/message') {
-        const c = (j.data && j.data.message && j.data.message.content) || [];
-        const hasText = c.some((b) => b && b.type === 'text' && String(b.text || '').trim());
-        const hasTool = c.some((b) => b && b.type === 'tool-call');
-        if (hasText && !hasTool) return true;
-      }
-    }
-  }
-  return false;
 }
 
 function pluginVersion() {  try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
@@ -683,6 +649,33 @@ function registerReestimateRoute(ctx) {
 }
 
 // 0.10.9：GitHub 点星状态。宿主有 GitHub token 时问 API，没有就 ok=false（面板按空心星处理）。
+// 0.10.10：没配环境变量时，去 gh CLI 和系统 git 凭据管理器里找 token —— 用户的星是在
+// 浏览器里点的，插件必须能读到同一份登录态，否则永远显示空心。
+function readGithubToken() {
+  const env = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+  if (env) return env;
+  try {
+    const p = join(homedir(), 'AppData', 'Roaming', 'gh', 'hosts.yml');
+    if (existsSync(p)) {
+      const m = readFileSync(p, 'utf8').match(/oauth_token:\s*(\S+)/);
+      if (m) return m[1];
+    }
+  } catch {}
+  try {
+    const r = spawnSync('git', ['credential', 'fill'], {
+      input: 'protocol=https\nhost=github.com\n\n',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    if (r && r.status === 0 && r.stdout) {
+      const m = r.stdout.match(/^password=(.+)$/m);
+      if (m) return m[1].trim();
+    }
+  } catch {}
+  return '';
+}
+
 function registerStarRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/starred';
   const REPO = 'artknghts/dsh-restart';
@@ -696,9 +689,9 @@ function registerStarRoute(ctx) {
     const origin = req && req.headers ? req.headers.origin : undefined;
     if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
     if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
-    const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+    const token = readGithubToken();
     let ok = false, starred = false, why = '';
-    if (!token) why = '没有 GitHub token，无法判断是否已点星';
+    if (!token) why = '没有 GitHub 凭据（环境变量 / gh CLI / git 凭据管理器都没找到）';
     else {
       try {
         const r = await fetch('https://api.github.com/user/starred/' + REPO, {
@@ -711,7 +704,27 @@ function registerStarRoute(ctx) {
         });
         if (r.status === 204) { ok = true; starred = true; }
         else if (r.status === 404) { ok = true; starred = false; }
-        else why = 'HTTP ' + r.status;
+        else why = 'PAT 无点星权限（HTTP ' + r.status + '），改用公开列表判断';
+      } catch (e) { why = '令牌查询失败：' + ((e && e.message) || String(e)); }
+    }
+    // 0.10.10：细粒度 PAT 多半没有「Starring」权限（403），退回公开 stargazers 列表——
+    // 星是公开的，看仓库主有没有出现在列表里就够了，不需要任何凭据。
+    if (!ok) {
+      try {
+        const r2 = await fetch('https://api.github.com/repos/' + REPO + '/stargazers?per_page=100', {
+          headers: {
+            accept: 'application/vnd.github+json',
+            'user-agent': 'dsh-restart',
+            ...(token ? { authorization: 'Bearer ' + token } : {}),
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r2.ok) {
+          const arr = await r2.json();
+          ok = true;
+          starred = Array.isArray(arr) && arr.some((u) => String((u && u.login) || '').toLowerCase() === 'artknghts');
+          why = starred ? '' : '公开列表里没有看到你的星（还没点或列表还没刷新）';
+        } else why = 'HTTP ' + r2.status;
       } catch (e) { why = (e && e.message) || String(e); }
     }
     send(200, { ok, starred, repo: REPO, why });

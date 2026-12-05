@@ -33,15 +33,15 @@ ok('num 用 text', numLine.includes("type: 'text'"));
 ok('num 不带 number 类型', !numLine.includes("type: 'number'"));
 
 // 4) 标签 / 单位 / 占位
-ok('标签改为 每小时最多发送', src.includes("row('每小时最多发送'"));
-ok('标签改为 发送同内容至少间隔', src.includes("row('发送同内容至少间隔'"));
-ok('次数上限带单位 次', src.includes("'自动发送次数上限')") && src.includes("'次')"));
-ok('两个框的占位都是 0 = 不限制', (src.match(/placeholder: '0 = 不限制'/g) || []).length >= 3);
+ok('标签改为 每小时最多发送', src.includes("row(T('每小时最多发送'"));
+ok('标签改为 发送同内容至少间隔', src.includes("row(T('发送同内容至少间隔'"));
+ok('次数上限带单位 次', src.includes("T('自动发送次数上限'") && src.includes("T('次'"));
+ok('两个框的占位都是 0 = 不限制', (src.match(/placeholder: T\('0 = 不限制'/g) || []).length >= 3);
 ok('备注里不再写 0 = 不限制', !src.includes("'自动发送次数上限，0 = 不限制'"));
 
 // 5) 自动发送门禁 + 顺序 + 谷时二级菜单
 ok('有 gateOff', src.includes('var gateOff = cfg.autoSubmit !=='));
-ok('低余额行在自动发送限额之前', src.indexOf("row('低余额停止阈值'") < src.indexOf("row('自动发送限额'"));
+ok('低余额行在自动发送限额之前', src.indexOf("row(T('低余额停止自动发送'") < src.indexOf("row(T('自动发送限额'"));
 ok('谷时不再常驻（进二级菜单）', !src.includes("row('　中午谷时 12:00-14:00', h('input', { type: 'checkbox', checked: cfg.noonValley === 'on', disabled:"));
 ok('谷时挂在 data-dr-sub 里', src.includes("(gateOff || cfg.autoSubmitValleyOnly !== 'on') ? null : h('div', { 'data-dr-sub': '' }"));
 ok('仅谷时勾选受 gateOff 控制', src.includes("disabled: gateOff, onChange: function (e) { patch('autoSubmitValleyOnly'"));
