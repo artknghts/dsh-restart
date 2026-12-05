@@ -89,7 +89,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `preDelaySec` | 10 | 前摇：回复发完之后等多久再关进程 |
 | `relaunchDelaySec` | 20 | 后摇：进程死透之后隔多久拉起 |
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
-| `restoreDraft` | `off` | 重启后把接续写回输入框：`off` / `light`（一行摘要）/ `full`（整段）。**0.4.0 才生效**，现在填了只会记一行日志 |
+| `restoreDraft` | `off` | 重启后把接续写回输入框：`off` / `light`（框里已有字就跳过）/ `full`（覆盖整框）。**0.4.0 起生效** |
 | `pendingTtlHours` | 6 | 接续记录多久算过期 |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
@@ -107,7 +107,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 - `reason`：写进日志的重启原因。
 - `cwd`：接续记录注入哪个工作区的 `AGENTS.md`，默认取调用者所在会话的工作区。
 
-前后摇目前是固定的 **10 秒 / 20 秒**，没有再开放 `delaySeconds` 参数（早期版本有，现已去掉）。**可调的前后摇 + 设置面板已经排进 0.4.x**（面板里还会有回填强度、pending 存放位置、pending 自动清除时长）。
+前后摇默认 **10 秒 / 20 秒**；0.3.11 起可在配置文件里改，工具调用不再开放 `delaySeconds` 参数（早期版本有，现已去掉）。**图形化设置面板排在 0.4.x**（面板里还会有回填强度、pending 存放位置、pending 自动清除时长）。
 
 **这是“自杀式”动作**：调用之后本回合会被强制结束，没落盘的结论会丢。所以它只应该作为**一轮的最后一步**调用——先把话说完、把状态写进文件，再调。反悔可以在回合结束前调用 `pending_clear` 撤销武装。
 
@@ -132,6 +132,72 @@ restart_dsh({
 - 重启后由 `pending_read` 读出全文；`pending_read({clear:true})` 或 `pending_clear` 清除（同时删掉 `AGENTS.md` 里那段）。
 
 设计取舍：没有做“自动重放对话”。重放需要宿主提供“以某会话继续”的接口，插件层拿不到；而一段人/模型都看得懂的待执行 + 工作区可见的注入点，是能在插件层可靠做到的最小闭环。
+
+### 把接续写回输入框（0.4.0）
+
+- 插件的客户端半（
+`
+lib/client.js
+`
+，跑在渲染进程）在界面起来后调 
+`
+GET /dsh-restart/pending
+`
+ 取接续，等输入框就绪再把文本插进去；
+- 强度由 
+`
+restoreDraft
+`
+ 决定：
+`
+off
+`
+ 不写、
+`
+light
+`
+ 只在框是空的时候写（不覆盖你正在打的字）、
+`
+full
+`
+ 覆盖整框；
+- 写成功后会 
+`
+POST /dsh-restart/pending {consume:true}
+`
+ 通知 node 半把记录和 
+`
+AGENTS.md
+`
+ 标记块清掉，避免每次重启都重复填同一段；
+- 结果记在渲染进程 localStorage 的 
+`
+dsh-restart:restore
+`
+：
+`
+DSHRESTART_RESTORE_OK
+`
+ / 
+`
+_SKIP
+`
+ / 
+`
+_FAIL
+`
+ 加原因和时间，出问题先看它；
+- 重启后你会发现框里已经躺好那段字，看一眼、按回车就接上了。
+
+实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（
+`
+conversation.input.for(actx).setDraft
+`
+）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 
+`
+full
+`
+ 会整框重写。
 
 ## 日志
 
@@ -175,11 +241,13 @@ turn-stopping 到达；armed=yes
 
 - 仅 Windows（依赖 PowerShell 与计划任务）。
 - 如果 DSH 在 5 秒内不肯优雅退出，会被强杀；Electron 被强杀时可能弹出错误对话框（这是 Electron 的行为，不是本插件能控制的）。
-- 默认的可执行文件路径是 `D:\deepseek H\DeepSeek Harness.exe`，装在别处请改 `scripts/relaunch.ps1`。
+- 默认的可执行文件路径是 `D:\deepseek H\DeepSeek Harness.exe`，装在别处改配置文件里的 `exePath`（0.3.11 起），不必再动脚本。
 
 ## 版本要点
 
-- **0.3.12**：加入「客户端半」探针（lib/client.js，dsh.client = { platform: 'web' }）。它只在渲染进程控制台打一行 [dsh-restart][client] 客户端半已加载，用来验证插件能被界面侧加载——这是 0.4.0「重启后把接续写回输入框」的地基。
+- **0.4.0**：客户端半真正干活了——重启后把接续写回输入框（`restoreDraft` = off / light / full），写完自动清记录；node 半开了同源只读接口 `GET /dsh-restart/pending`，跨站 origin 一律 403。
+- **0.3.13**：客户端半探针实跑通过（重启后 20 秒在 leveldb 里留下 `DSHRESTART_PROBE_OK`），证明插件能被界面侧加载。
+- **0.3.12**：加入 「客户端半」探针（lib/client.js，dsh.client = { platform: 'web' }）。它只在渲染进程控制台打一行 [dsh-restart][client] 客户端半已加载，用来验证插件能被界面侧加载——这是 0.4.0「重启后把接续写回输入框」的地基。
 - **v0.3.0**：重启改在回合结束时触发（先武装，`turn-stopping` 后执行），回复不会被掐断；加工作票三项确认。
 - **v0.3.5**：`restart.ps1` 先等前摇再关进程（早期版本一进门就杀）。
 - **v0.3.7**：前后摇定为 10 秒 / 20 秒；拉起时不隐藏窗口，用户能看到新的处理框。

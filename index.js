@@ -83,7 +83,74 @@ function permitText() {
     + PERMIT.map((p, i) => ('  ' + (i + 1) + ') ' + p[0] + ' — ' + p[1])).join('\n');
 }
 
+// ── 0.4.0：客户端半要读接续记录，走宿主同源 HTTP（做法参照 meow-memory lib/index.js:5693-5710）
+function registerPendingRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/pending';
+  const snapshot = () => {
+    const cfg = readConfig();
+    let rec = null;
+    try { rec = readPending(); } catch {}
+    return {
+      pluginVersion: pluginVersion(),
+      restoreDraft: cfg.restoreDraft,
+      pendingTtlHours: cfg.pendingTtlHours,
+      hasPending: !!rec,
+      pending: rec ? String(rec.pending || '') : '',
+      createdAt: rec ? rec.createdAt : null,
+      reason: rec ? rec.reason : null,
+      workspace: rec ? rec.cwd : null,
+    };
+  };
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (req && String(req.method).toUpperCase() === 'POST') {
+      let raw = '';
+      req.on('data', (c) => { if (raw.length < 8192) raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch {}
+        if (body && body.consume === true) {
+          const rec = readPending();
+          const had = clearPending();
+          const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());
+          log('客户端已消费接续记录：had=' + had + '，AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason)));
+          return send(200, { ok: true, cleared: had });
+        }
+        return send(200, { ok: true });
+      });
+      return;
+    }
+    send(200, snapshot());
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册客户端接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册客户端接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('客户端接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 export function apply(ctx) {
+  // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
+  registerPendingRoute(ctx);
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
