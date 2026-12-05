@@ -49,11 +49,11 @@ function spawnRestart(delaySeconds, reason) {
   log('spawn 成功，子进程 pid=' + child.pid);
 }
 
-function fire(reason, via) {
+function fire(reason, via, delaySeconds = 10) {
   if (armTimer) { clearTimeout(armTimer); armTimer = null; }
   try {
     log('触发重启（' + via + '），原因=' + JSON.stringify(reason));
-    spawnRestart(5, reason);
+    spawnRestart(delaySeconds, reason);
   } catch (err) {
     log('拉起重启脚本失败：' + (err && err.message ? err.message : err));
   }
@@ -90,7 +90,7 @@ export function apply(ctx) {
     if (!armed) return;
     const a = armed;
     armed = null;
-    fire(a.reason, 'turn-stopping 钩子');
+    fire(a.reason, 'turn-stopping 钩子', 10);
   });
 
   reg(defineToolCompat({
@@ -133,14 +133,14 @@ export function apply(ctx) {
       try { w = ensureAgentsBlock(cwd, rec); }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
-      // 定时兜底：钩子没来（或没被派发）时，25 秒后照样重启，别让用户干等
+      // 定时兜底：钩子没来（或没被派发）时，60 秒后照样重启，别让用户干等
       if (armTimer) clearTimeout(armTimer);
       armTimer = setTimeout(() => {
         if (!armed) return;
         const a = armed;
         armed = null;
-        fire(a.reason, '25 秒定时兜底（钩子没到）');
-      }, 25000);
+        fire(a.reason, '60 秒定时兜底（钩子没到）', 60);
+      }, 60000);
       if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();
       const lines = [

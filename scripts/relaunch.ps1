@@ -1,4 +1,4 @@
-param([string]$Reason = '')
+﻿param([string]$Reason = '')
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  [relaunch] $m" | Add-Content -Path $log -Encoding UTF8 }

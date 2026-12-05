@@ -1,4 +1,4 @@
-param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
+﻿param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
@@ -6,6 +6,8 @@ $name = 'DeepSeek Harness'
 
 Say "收到重启请求：延迟 ${DelaySeconds}s，原因='$Reason'"
 if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; return }
+# 先等够了再动手：调用方可能还在发最后一段话，别半道掐断
+if ($DelaySeconds -gt 0) { Say ("等待 ${DelaySeconds}s 再关进程"); Start-Sleep -Seconds $DelaySeconds }
 
 $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
 if ($procs) {
