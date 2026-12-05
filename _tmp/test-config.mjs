@@ -71,6 +71,11 @@ r = saveConfig({ pricingMode: 'manual', offPeakEnabled: 'on', offPeakStart: '23:
 c = readConfig();
 ok('低价时段可存回', r.ok === true && c.offPeakEnabled === 'on' && c.offPeakStart === '23:30' && c.offPeakEnd === '07:15', JSON.stringify([c.offPeakEnabled, c.offPeakStart, c.offPeakEnd]));
 
+// 11) 自动发送默认勾选（0.10.2）
+writeFileSync(configPath(), '{}', 'utf8');
+c = readConfig();
+ok('自动发送默认 on', c.autoSubmit === 'on', String(c.autoSubmit));
+
 rmSync(base, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
