@@ -85,22 +85,6 @@ export function apply(ctx) {
     process.stderr.write('[dsh-restart] 启动检查待执行失败：' + (err && err.message ? err.message : err) + '\n');
   }
 
-  // 诊断：注册完立刻回读这把 ctx 的注册表。若 definitions() 里看不到刚注册的三个，
-  // 说明注册进了作用域外（scoped layer）——插件视角能注册、agent 视角看不见。
-  try {
-    const defs = ctx.tools.definitions ? ctx.tools.definitions() : null;
-    if (defs) {
-      const names = defs.map((d) => d && d.name);
-      log('注册表回读：共 ' + names.length + ' 个，含自身=' + names.includes('restart_dsh')
-        + '，含 bili_search=' + names.includes('bili_search')
-        + '，含 tieba_reply=' + names.includes('tieba_reply'));
-    } else {
-      log('注册表回读：definitions() 不可用');
-    }
-    log('self.get(global)=' + !!(ctx.tools.get && ctx.tools.get('restart_dsh')));
-  } catch (e) {
-    log('注册表回读出错：' + (e && e.message ? e.message : e));
-  }
   ctx.on('agent/turn-stopping', () => {
     log('turn-stopping 到达；armed=' + (armed ? 'yes' : 'no'));
     if (!armed) return;
@@ -112,7 +96,7 @@ export function apply(ctx) {
   reg(defineToolCompat({
     name: 'restart_dsh',
     description:
-      '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 5 秒才关进程并拉起新实例，回复能正常发出。'
+      '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 10 秒才关进程、再过 20 秒拉起新实例，回复能正常发出。'
       + '调用等价于签一张工作票——三项（dataSaved / outputDone / pendingWritten）必须由你自检后全部签 true；'
       + '某次本来就不需要落盘或不需要接续记录时，照样签 true（判断过、结论是"不需要"，与"没做"不同）。'
       + 'pending 可选：判定需要接续就写清楚；判定不需要就留空，会在记录里写明"本次无需接续"。',
@@ -149,14 +133,14 @@ export function apply(ctx) {
       try { w = ensureAgentsBlock(cwd, rec); }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
-      // 定时兜底：钩子没来（或没被派发）时，60 秒后照样重启，别让用户干等
+      // 定时兜底：钩子没来（或没被派发）时，20 秒后照样重启，别让用户干等
       if (armTimer) clearTimeout(armTimer);
       armTimer = setTimeout(() => {
         if (!armed) return;
         const a = armed;
         armed = null;
-        fire(a.reason, '60 秒定时兜底（钩子没到）', 60);
-      }, 60000);
+        fire(a.reason, '20 秒定时兜底（钩子没到）', 10);
+      }, 20000);
       if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();
       const lines = [
@@ -166,7 +150,7 @@ export function apply(ctx) {
         '  [x] pendingWritten',
         needContinuation ? '接续：已写入 ' + rec.path : '接续：判定无需接续（记录中已注明）',
         w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason),
-        '已武装：本回合 turn-stopping 后 5 秒执行；反悔请调用 pending_clear。',
+        '已武装：本回合 turn-stopping 后 10 秒关进程、20 秒后拉起；反悔请调用 pending_clear。',
       ];
       if (startupNote) lines.push('（启动提示：' + startupNote + '）');
       return { text: lines.join('\n') };
@@ -210,4 +194,20 @@ export function apply(ctx) {
   }));
 }
 
+  // 诊断：注册完立刻回读这把 ctx 的注册表。若 definitions() 里看不到刚注册的三个，
+  // 说明注册进了作用域外（scoped layer）——插件视角能注册、agent 视角看不见。
+  try {
+    const defs = ctx.tools.definitions ? ctx.tools.definitions() : null;
+    if (defs) {
+      const names = defs.map((d) => d && d.name);
+      log('注册表回读：共 ' + names.length + ' 个，含自身=' + names.includes('restart_dsh')
+        + '，含 bili_search=' + names.includes('bili_search')
+        + '，含 tieba_reply=' + names.includes('tieba_reply'));
+    } else {
+      log('注册表回读：definitions() 不可用');
+    }
+    log('self.get(global)=' + !!(ctx.tools.get && ctx.tools.get('restart_dsh')));
+  } catch (e) {
+    log('注册表回读出错：' + (e && e.message ? e.message : e));
+  }
 // 没有 default 导出：见文件顶部 inject 处的说明。

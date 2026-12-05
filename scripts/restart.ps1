@@ -1,32 +1,40 @@
-﻿param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
+﻿param(
+  [int]$DelaySeconds = 10,   # 前摇：先等这么久，让调用方把话说完
+  [int]$RelaunchDelay = 20,  # 后摇：进程死掉之后隔这么久再拉起
+  [string]$Reason = '',
+  [string]$RelaunchScript = ''
+)
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
 $name = 'DeepSeek Harness'
 
-Say "收到重启请求：延迟 ${DelaySeconds}s，原因='$Reason'"
+Say "收到重启请求：前摇 ${DelaySeconds}s / 后摇 ${RelaunchDelay}s，原因='$Reason'"
 if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; return }
-# 先等够了再动手：调用方可能还在发最后一段话，别半道掐断
-if ($DelaySeconds -gt 0) { Say ("等待 ${DelaySeconds}s 再关进程"); Start-Sleep -Seconds $DelaySeconds }
+
+# 前摇：调用方可能还在流式输出，等够再动手
+if ($DelaySeconds -gt 0) { Say "前摇：等 ${DelaySeconds}s 再关进程"; Start-Sleep -Seconds $DelaySeconds }
 
 $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
 if ($procs) {
     Say ("请求优雅关闭 " + @($procs).Count + " 个进程")
     foreach ($p in @($procs)) { try { [void]$p.CloseMainWindow() } catch { } }
-    $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }
+    # 给它 5 秒自己体面退出，不肯就走强杀，别让用户干等
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
     $left = Get-Process -Name $name -ErrorAction SilentlyContinue
     if ($left) {
         Say ("仍有 " + @($left).Count + " 个未退出，强制结束（Electron 被杀可能弹错误框，属已知限制）")
         foreach ($p in @($left)) { try { $p.Kill() } catch { } }
     }
     $deadline = (Get-Date).AddSeconds(20)
-    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }
+    while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
     if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Say '仍有进程残留，放弃拉起（避免双实例）'; return }
 }
 Say '进程已全部退出'
 
-$when = (Get-Date).AddSeconds($DelaySeconds)
+# 后摇：死透了再隔一会儿拉起，别跟残留句柄抢
+$when = (Get-Date).AddSeconds($RelaunchDelay)
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $RelaunchScript + '" -Reason "' + $Reason + '"')
 $trg = New-ScheduledTaskTrigger -Once -At $when
 Register-ScheduledTask -TaskName 'DshRelaunchOnce' -Action $act -Trigger $trg -Force -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) | Out-Null
