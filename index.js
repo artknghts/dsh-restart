@@ -10,6 +10,7 @@ import {
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
   listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy,
 } from './lib/pending.mjs';
+import { usageReport } from './lib/usage.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -458,6 +459,55 @@ function registerScriptConfigRoute(ctx) {
   attempt(0);
 }
 
+// 0.9.8：用量估算接口。面板靠它把「每轮估算」从固定值换成会话日志里的真实用量。
+// 读的是最近写过的那份 session.v4.jsonl.zstd（单机单用户 = 当前会话），结果缓存 30 秒，别每次刷新都解压 4MB。
+function registerUsageRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/usage';
+  let cache = { at: 0, key: '', data: null };
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
+    let sessionId = '';
+    try {
+      const u = new URL(String(req.url || ''), 'http://127.0.0.1');
+      sessionId = u.searchParams.get('session') || '';
+    } catch {}
+    const cfg = readConfig();
+    const key = sessionId + '|' + cfg.usageRounds + '|' + cfg.priceInputPerM + '|' + cfg.priceCacheReadPerM + '|' + cfg.priceOutputPerM;
+    const now = Date.now();
+    if (cache.data && cache.key === key && now - cache.at < 30000) return send(200, cache.data);
+    let r;
+    try { r = usageReport(cfg, sessionId); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+    cache = { at: now, key, data: r };
+    log('用量估算：ok=' + r.ok + (r.ok ? '，轮数=' + (r.avg ? r.avg.rounds : 0) + '，平均 ' + (r.avgYuan || 0) + ' 元/轮' : '，' + (r.why || '')));
+    return send(r.ok ? 200 : 500, r);
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册用量估算接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册用量估算接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（usage）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('用量估算接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 function registerOpenDirRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/open-pending-dir';
   const handler = (req, res) => {
@@ -657,6 +707,7 @@ export function apply(ctx) {
   registerUpdateRoute(ctx);
   registerScriptRoute(ctx);
   registerScriptConfigRoute(ctx);
+  registerUsageRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
