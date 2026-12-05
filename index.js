@@ -137,6 +137,7 @@ function registerPendingRoute(ctx) {
       lowBalanceStopYuan: cfg.lowBalanceStopYuan,
       costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
+      restartArmed: armed !== null,
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
       reason: rec ? rec.reason : null,
