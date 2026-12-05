@@ -46,6 +46,55 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 ```
 
 卸载不需要重启 DSH 才生效，但**旧会话的工具表里 `restart_dsh` 会留到该会话结束**（工具表在会话启动时装配）——想立刻看不到它，新开一个会话。
+## 脚本版（不装插件）
+
+仓库里的 `scripts/` 就是完整实现，可以直接拿来用。适合两种人：不想装插件、只想在终端敲一条；以及**老会话**——插件版改完代码得新开会话才认，脚本版不依赖工具表。
+
+```powershell
+# 只重启
+.\scripts\restart-dsh.ps1 -Reason "装了新插件要重载"
+
+# 顺手留一句接续，重启后自己看一眼
+.\scripts\restart-dsh.ps1 -Reason "继续干活" -Pending "1) 看日志 2) 跑一次验收"
+
+# 前摇想短一点
+.\scripts\restart-dsh.ps1 -Reason "立刻" -PreDelay 0 -PostDelay 25
+```
+
+双击或批处理就用 `scripts\restart-dsh.cmd`，参数一样。
+
+⚠️ **设置面板只对插件版有效。** 脚本版没有面板，节奏、路径、接续时长只能手改配置文件（下一节）或在命令行传参。另外两点差异：
+
+- 脚本版不会把接续写进工作区 `AGENTS.md`（那是插件版的行为），新会话要自己 `pending_read` 或直接看 `restart-pending.json`；
+- 脚本版日志里会多一行「提醒：本次不是工作票」，因为手工跑没人替你签「回复已发完」。
+
+## 配置文件
+
+`$DSH_HOME\dsh-restart.config.json`（默认 `%USERPROFILE%\.dsh\dsh-restart.config.json`）。文件不存在就用内置默认值；存在则按字段覆盖，写坏的字段会被忽略并回落到默认值。
+
+```json
+{
+  "preDelaySec": 10,
+  "relaunchDelaySec": 20,
+  "gracefulWaitSec": 5,
+  "restoreDraft": "off",
+  "pendingTtlHours": 6,
+  "exePath": "D:\\deepseek H\\DeepSeek Harness.exe",
+  "pendingPath": ""
+}
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `preDelaySec` | 10 | 前摇：回复发完之后等多久再关进程 |
+| `relaunchDelaySec` | 20 | 后摇：进程死透之后隔多久拉起 |
+| `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
+| `restoreDraft` | `off` | 重启后把接续写回输入框：`off` / `light`（一行摘要）/ `full`（整段）。**0.4.0 才生效**，现在填了只会记一行日志 |
+| `pendingTtlHours` | 6 | 接续记录多久算过期 |
+| `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
+| `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
+
+工具版和脚本版读同一份文件：手改一次两边都生效。
 ## 用法
 
 对话里直接说「重启一下」，模型会调用 `restart_dsh`。参数：
@@ -136,6 +185,8 @@ turn-stopping 到达；armed=yes
 - **v0.3.8**：注册表回读诊断，确认三个工具确实进了工具表。
 - **v0.3.9**：修两个致命 bug——detached 启动改成 cmd.exe 代启（PowerShell 5.1 在 DETACHED_PROCESS 下秒退）；工具回执按宿主约定 (args, value) 渲染，不再返回空白。
 - **v0.3.10**：`restart.ps1` 加 `-FromTicket`，手工跑脚本时日志里打一行提醒（不拒绝执行）。
+
+- **v0.3.11**：新增 `dsh-restart.config.json`——前后摇、体面等待、接续过期时长、拉起的 exe 路径都能改（工具版与脚本版共用）；新增脚本版入口 `scripts\restart-dsh.ps1` / `.cmd`。
 
 ## 许可
 

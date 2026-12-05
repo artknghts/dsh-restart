@@ -1,9 +1,12 @@
 ﻿param([string]$Reason = '')
+. (Join-Path $PSScriptRoot 'dsh-restart-config.ps1')
+$cfg = Get-DshRestartConfig
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  [relaunch] $m" | Add-Content -Path $log -Encoding UTF8 }
-$exe = 'D:\deepseek H\DeepSeek Harness.exe'
+$exe = $cfg.exePath
 Say "由计划任务启动，原因='$Reason'"
+Say ("可执行文件：" + $exe + "（来自 " + $(if ($cfg.configExists) { '配置文件' } else { '内置默认值' }) + "）")
 $busy = Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue
 if ($busy) { Say ("已有实例在跑（PID " + ((@($busy) | ForEach-Object { $_.Id }) -join ',') + "），放弃启动"); return }
 if (-not (Test-Path $exe)) { Say ("找不到可执行文件：" + $exe); return }

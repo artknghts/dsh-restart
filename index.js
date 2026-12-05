@@ -1,5 +1,6 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
+import { readConfig } from './lib/config.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -36,6 +37,9 @@ function log(m) {
 }
 
 function spawnRestart(delaySeconds, reason) {
+  const cfg = readConfig();
+  if (!Number.isFinite(delaySeconds) || delaySeconds < 0) delaySeconds = cfg.preDelaySec;
+  log('配置生效：' + cfg.configPath + '（存在=' + cfg.configExists + '，前摇=' + cfg.preDelaySec + 's，后摇=' + cfg.relaunchDelaySec + 's，体面等待=' + cfg.gracefulWaitSec + 's，restoreDraft=' + cfg.restoreDraft + '）');
   log('正要 spawn restart.ps1：延迟 ' + delaySeconds + 's，原因=' + JSON.stringify(reason) + '，脚本=' + RESTART_PS1);
   // 2026-12-05 踩坑：detached + powershell.exe 在本机直接起不来——PS 5.1 在 DETACHED_PROCESS 下秒退，
   // exit code 0、零日志、什么都没干（插件日志里只剩一句 restart.ps1 已退出 code=0）。
@@ -47,7 +51,8 @@ function spawnRestart(delaySeconds, reason) {
   const child = spawn(
     'cmd.exe',
     ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
-     '-DelaySeconds', String(delaySeconds), '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
+     '-DelaySeconds', String(delaySeconds), '-RelaunchDelay', String(cfg.relaunchDelaySec), '-GracefulWait', String(cfg.gracefulWaitSec),
+     '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
      '-FromTicket', ticket],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
@@ -57,7 +62,7 @@ function spawnRestart(delaySeconds, reason) {
   log('spawn 成功，子进程 pid=' + child.pid);
 }
 
-function fire(reason, via, delaySeconds = 10) {
+function fire(reason, via, delaySeconds = -1) {
   if (armTimer) { clearTimeout(armTimer); armTimer = null; }
   try {
     log('触发重启（' + via + '），原因=' + JSON.stringify(reason));
@@ -98,7 +103,7 @@ export function apply(ctx) {
     if (!armed) return;
     const a = armed;
     armed = null;
-    fire(a.reason, 'turn-stopping 钩子', 10);
+    fire(a.reason, 'turn-stopping 钩子');
   });
 
   reg(defineToolCompat({
@@ -147,7 +152,7 @@ export function apply(ctx) {
         if (!armed) return;
         const a = armed;
         armed = null;
-        fire(a.reason, '20 秒定时兜底（钩子没到）', 10);
+        fire(a.reason, '20 秒定时兜底（钩子没到）');
       }, 20000);
       if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();

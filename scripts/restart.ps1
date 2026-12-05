@@ -1,16 +1,24 @@
 ﻿param(
-  [int]$DelaySeconds = 10,   # 前摇：先等这么久，让调用方把话说完
-  [int]$RelaunchDelay = 20,  # 后摇：进程死掉之后隔这么久再拉起
+  [int]$DelaySeconds = -1,   # 前摇；-1 = 用配置文件（默认 10）
+  [int]$RelaunchDelay = -1,  # 后摇；-1 = 用配置文件（默认 20）
+  [int]$GracefulWait = -1,   # 体面退出等待；-1 = 用配置文件（默认 5）
   [string]$Reason = '',
   [string]$RelaunchScript = '',
   [string]$FromTicket = ''   # 工作票标记：插件工具传入；手工跑脚本时为空
 )
+. (Join-Path $PSScriptRoot 'dsh-restart-config.ps1')
+$cfg = Get-DshRestartConfig
+if ($DelaySeconds -lt 0) { $DelaySeconds = $cfg.preDelaySec }
+if ($RelaunchDelay -lt 0) { $RelaunchDelay = $cfg.relaunchDelaySec }
+if ($GracefulWait -lt 0) { $GracefulWait = $cfg.gracefulWaitSec }
+
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
 $name = 'DeepSeek Harness'
 
-Say "收到重启请求：前摇 ${DelaySeconds}s / 后摇 ${RelaunchDelay}s，原因='$Reason'"
+Say "收到重启请求：前摇 ${DelaySeconds}s / 后摇 ${RelaunchDelay}s / 体面等待 ${GracefulWait}s，原因='$Reason'"
+Say ("配置：" + $cfg.configPath + "（存在=" + $cfg.configExists + "，restoreDraft=" + $cfg.restoreDraft + "）")
 if ([string]::IsNullOrWhiteSpace($FromTicket)) {
     Say '提醒：本次不是工作票（restart_dsh 工具）触发的，是直接跑的脚本 —— 调用方必须先确认回复已完整输出'
 } else {
@@ -26,8 +34,7 @@ $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
 if ($procs) {
     Say ("请求优雅关闭 " + @($procs).Count + " 个进程")
     foreach ($p in @($procs)) { try { [void]$p.CloseMainWindow() } catch { } }
-    # 给它 5 秒自己体面退出，不肯就走强杀，别让用户干等
-    $deadline = (Get-Date).AddSeconds(5)
+    $deadline = (Get-Date).AddSeconds($GracefulWait)
     while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
     $left = Get-Process -Name $name -ErrorAction SilentlyContinue
     if ($left) {
@@ -45,5 +52,5 @@ $when = (Get-Date).AddSeconds($RelaunchDelay)
 $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $RelaunchScript + '" -Reason "' + $Reason + '"')
 $trg = New-ScheduledTaskTrigger -Once -At $when
 Register-ScheduledTask -TaskName 'DshRelaunchOnce' -Action $act -Trigger $trg -Force -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) | Out-Null
-Say ("已登记一次性任务 DshRelaunchOnce，计划 " + $when.ToString('HH:mm:ss') + " 拉起")
+Say ("已登记一次性任务 DshRelaunchOnce，计划 " + $when.ToString('HH:mm:ss') + ' 拉起')
 Say '脚本结束'
