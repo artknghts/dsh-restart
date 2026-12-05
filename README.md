@@ -43,3 +43,25 @@ npm install github:<你的用户名>/dsh-restart --save-exact --legacy-peer-deps
 ## 许可
 
 MIT
+---
+
+## 重启后自动继续（v0.2.0）
+
+estart_dsh 多了一个可选参数 \pending\：把"重启后要接着做的事"写下来。
+
+\\\js
+restart_dsh({
+  reason: '装完新插件需要重载',
+  pending: '1) 检查 xxx 是否加载 2) 跑一次 yyy 验证',
+})
+\\\
+
+写入后：
+
+- 记录保存到 \<DSH_HOME>/restart-pending.json\（6 小时内有效，超时视为过期）；
+- 同一段内容会被写进该工作区 \AGENTS.md\ 顶部的标记块（\<!-- dsh-restart:pending:begin -->\ … \nd\\），
+  新会话一进这个工作区就会读到；
+- 重启后由 \pending_read\ 读出全文，\pending_read({clear:true})\ 或 \pending_clear\ 清除（同时删掉 AGENTS.md 里那段）。
+
+设计取舍：没有做"自动重放对话"。重放需要宿主提供"以某会话继续"的接口，插件层拿不到；
+而一段人/模型都看得懂的待执行 + 工作区可见的注入点，是能在插件层可靠做到的最小闭环。

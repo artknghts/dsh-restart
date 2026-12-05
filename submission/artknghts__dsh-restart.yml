@@ -1,0 +1,6 @@
+url: https://github.com/artknghts/dsh-restart
+name: artknghts/dsh-restart
+category: tools
+description:
+  en: 'Restarts the DSH host from inside a session: registers a restart_dsh tool that closes the window, kills leftover processes and relaunches through a scheduled task.'
+  zh: '让 AI 自己重启 DSH：注册 restart_dsh 工具，命令行卡死或插件装好后不必手动重启。'
