@@ -1,17 +1,32 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   writePending, readPending, clearPending,
-  ensureAgentsBlock, removeAgentsBlock, describe,
+  ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
 } from './lib/pending.mjs';
 
+// ⚠️ 这个文件**不能有** `export default`。
+// 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
+//     exports = exports.default ?? exports
+// 一旦有 default 导出，插件对象就变成那个裸 apply 函数，`apply.inject` 就丢了 →
+// Cordis 按"无依赖"起插件 → 第一次读 `ctx.tools` 抛
+//     cannot get property "tools" without inject
+// 然后 apply 整个失败，三个工具一个都注册不上（2026-12-05 就是这么栽的）。
+// 只保留具名导出 `apply` + `inject`，和 dsh-plugin-updates 等能正常加载的插件保持一致。
 export const inject = ['tools'];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const RESTART_PS1 = join(here, 'scripts', 'restart.ps1');
 const RELAUNCH_PS1 = join(here, 'scripts', 'relaunch.ps1');
+const LOG = join(dshHome(), 'restart-dsh.log');
+
+function pluginVersion() {
+  try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
+  catch { return '?'; }
+}
 
 let armed = null;
 
@@ -37,6 +52,9 @@ function permitText() {
 }
 
 export function apply(ctx) {
+  const log = (m) => { try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {} };
+  log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
+  const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
   try {
     const rec = readPending();
@@ -61,7 +79,7 @@ export function apply(ctx) {
     }
   });
 
-  ctx.tools.register(defineToolCompat({
+  reg(defineToolCompat({
     name: 'restart_dsh',
     description:
       '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 5 秒才关进程并拉起新实例，回复能正常发出。'
@@ -113,7 +131,7 @@ export function apply(ctx) {
     },
   }));
 
-  ctx.tools.register(defineToolCompat({
+  reg(defineToolCompat({
     name: 'pending_read',
     description: '读上一次重启留下的接续记录。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
     parameters: { clear: { type: 'boolean', description: '读完后是否清除，默认 false' } },
@@ -131,7 +149,7 @@ export function apply(ctx) {
     },
   }));
 
-  ctx.tools.register(defineToolCompat({
+  reg(defineToolCompat({
     name: 'pending_clear',
     description: '撤销尚未触发的重启武装，并清掉接续记录与 AGENTS.md 里那段标记块。',
     parameters: {},
@@ -149,4 +167,4 @@ export function apply(ctx) {
   }));
 }
 
-export default apply;
+// 没有 default 导出：见文件顶部 inject 处的说明。
