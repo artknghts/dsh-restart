@@ -1,4 +1,4 @@
-﻿# dsh-restart
+# dsh-restart
 
 让 DSH 自己重启自己。命令行工具卡死、插件刚装好需要重新加载的时候，不必再手动关窗口。
 
@@ -24,6 +24,28 @@ npm install github:<你的用户名>/dsh-restart --save-exact --legacy-peer-deps
 
 > **注意：装完（或改完代码）必须新开一个会话。** 会话的工具表在启动时装配，之后不刷新——旧会话里 `restart_dsh` 不会凭空出现，新行为也不会生效。这不是没装上。
 
+## 卸载
+
+四步，缺一步都会留残留（残留最典型的症状是：DSH 每次启动都自动重启一次，或者重启完成后弹一个空对话框）。
+
+```powershell
+# 1) 从插件的加载清单里摘掉（profile 的 package.json，dsh.profile.bundles 数组里删这一项）
+#    然后卸包
+cd D:\.dsh\profiles\desktop
+npm uninstall dsh-restart
+
+# 2) 删掉可能残留的一次性拉起任务
+schtasks /Delete /TN DshRelaunchOnce /F 2>$null
+
+# 3) 删接续记录和日志
+Remove-Item "$env:DSH_HOME\restart-pending.json" -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
+
+# 4) 清理工作区 AGENTS.md 里的标记块
+#    文件里 <!-- dsh-restart:pending:begin --> 到 <!-- dsh-restart:pending:end --> 之间的内容整段删掉
+```
+
+卸载不需要重启 DSH 才生效，但**旧会话的工具表里 `restart_dsh` 会留到该会话结束**（工具表在会话启动时装配）——想立刻看不到它，新开一个会话。
 ## 用法
 
 对话里直接说「重启一下」，模型会调用 `restart_dsh`。参数：
@@ -36,7 +58,7 @@ npm install github:<你的用户名>/dsh-restart --save-exact --legacy-peer-deps
 - `reason`：写进日志的重启原因。
 - `cwd`：接续记录注入哪个工作区的 `AGENTS.md`，默认取调用者所在会话的工作区。
 
-前后摇是固定的 **10 秒 / 20 秒**，没有再开放 `delaySeconds` 参数（早期版本有，现已去掉）。
+前后摇目前是固定的 **10 秒 / 20 秒**，没有再开放 `delaySeconds` 参数（早期版本有，现已去掉）。**可调的前后摇 + 设置面板已经排进 0.4.x**（面板里还会有回填强度、pending 存放位置、pending 自动清除时长）。
 
 **这是“自杀式”动作**：调用之后本回合会被强制结束，没落盘的结论会丢。所以它只应该作为**一轮的最后一步**调用——先把话说完、把状态写进文件，再调。反悔可以在回合结束前调用 `pending_clear` 撤销武装。
 
@@ -66,6 +88,40 @@ restart_dsh({
 
 `$DSH_HOME\restart-dsh.log`（默认 `%USERPROFILE%\.dsh\restart-dsh.log`）。插件、`restart.ps1`、`relaunch.ps1` 都写这一份：`apply()` / `注册成功` / `turn-stopping 到达` / `触发重启` / `收到重启请求` / `[relaunch]` 都在里面，按时间顺序看就能判断重启是谁触发的、走到哪一步。
 
+## 出问题先看这里
+
+插件的所有动作都写进一份日志，**按时间顺序读日志就能定位断在哪一步**。先做这一件事：
+
+```powershell
+Get-Content "$env:DSH_HOME\restart-dsh.log" -Tail 40
+```
+
+正常的一次重启在日志里应该连着出现这六行（顺序固定）：
+
+```
+已注册工具 restart_dsh (v0.3.10)
+turn-stopping 到达；armed=yes
+触发重启（turn-stopping 钩子）
+收到重启请求：前摇 10s / 后摇 20s，原因=...
+请求优雅关闭 N 个进程
+进程已全部退出
+已登记一次性任务 DshRelaunchOnce
+[relaunch] 由计划任务启动
+```
+
+对照断点查：
+
+| 现象 | 断在哪 | 怎么办 |
+|---|---|---|
+| 新会话里根本没有 `restart_dsh` 这个工具 | 插件没加载 | 看 profile `package.json` 的 `dsh.profile.bundles` 里有没有 `dsh-restart`；日志里应该有 `已注册工具` 与 `含自身=true`。装完/改完必须**新开会话**，旧会话不会刷新工具表 |
+| 日志只有 `spawn 成功，子进程 pid=...`，紧接着 `restart.ps1 已退出 code=0`，之后什么都没有 | 脚本根本没跑起来 | v0.3.8 及更早的 bug：直接 detached 起 `powershell.exe`，PowerShell 5.1 在 `DETACHED_PROCESS` 下会秒退（退出码 0、零日志）。升级到 **0.3.9+** |
+| 工具调用返回一片空白、没有回执 | 回执渲染 bug | v0.3.8 及更早：`render` 把参数当成了结果。升级到 **0.3.9+** |
+| 日志出现 `缺少 -RelaunchScript，放弃` | 脚本是手工跑的，没带拉起脚本 | 正常现象——手工跑要自己加 `-RelaunchScript scripts\relaunch.ps1`。正式用法是调用 `restart_dsh` |
+| 日志有 `收到重启请求` 但进程没关 | 关不掉 | 可能是权限不够（DSH 以管理员身份跑时普通 PowerShell 关不了），管理员权限手动退出一次 |
+| 进程关了，但没再起来 | 拉起这一步失败 | 查任务：`schtasks /Query /TN DshRelaunchOnce /V /FO LIST`。最常见原因是 exe 路径不对——默认写死 `D:\deepseek H\DeepSeek Harness.exe`，装在别处要改 `scripts\relaunch.ps1` |
+| 重启后弹一个 Electron 错误对话框 | 5 秒内不肯优雅退出被强杀 | Electron 的行为，不是插件能控制的；下一版会把体面退出时间做成可调 |
+| 找不到日志文件 | `$DSH_HOME` 没设 | 没设时落到 `%USERPROFILE%\.dsh\restart-dsh.log`；插件与脚本都按 `$DSH_HOME` 定位，两边要一致 |
+| 日志里中文全是乱码 | `.ps1` 编码不对 | 任何改动过的 `.ps1` 必须存成 **UTF-8 with BOM**，否则 PowerShell 5.1 按 ANSI 读 |
 ## 已知限制
 
 - 仅 Windows（依赖 PowerShell 与计划任务）。
@@ -78,6 +134,8 @@ restart_dsh({
 - **v0.3.5**：`restart.ps1` 先等前摇再关进程（早期版本一进门就杀）。
 - **v0.3.7**：前后摇定为 10 秒 / 20 秒；拉起时不隐藏窗口，用户能看到新的处理框。
 - **v0.3.8**：注册表回读诊断，确认三个工具确实进了工具表。
+- **v0.3.9**：修两个致命 bug——detached 启动改成 cmd.exe 代启（PowerShell 5.1 在 DETACHED_PROCESS 下秒退）；工具回执按宿主约定 (args, value) 渲染，不再返回空白。
+- **v0.3.10**：`restart.ps1` 加 `-FromTicket`，手工跑脚本时日志里打一行提醒（不拒绝执行）。
 
 ## 许可
 
