@@ -130,7 +130,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `pendingTtlMinutes` | 30 | 热备时长（分钟）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备。默认 30 分钟，可填小数 |
 | `coldKeepDays` | 7 | 冷备保留天数：热备超时后转冷备，保留这么多天；**每天首次运行删除超时冷备**。冷备**不会**主动读，要用唤醒词（见 `coldWakePhrases`） |
 | `coldWakePhrases` | `读取接续文件` | 冷备唤醒词：在输入框里打这句，插件就去找**本会话**还没删除的冷备，把正文写进框里。多个用逗号隔开。**0.10.0 起** |
-| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程一个时间窗内最多自动发几次、同样内容多少小时内不再重复发，触发时只记 `DSHRESTART_SUBMIT_SKIP` 不发送。0.9.9 起档位可调（见 `loopGuardLevel`），默认「标准」= 30 分钟 / 2 次 / 12 小时 |
+| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：每小时最多自动发几次、同样内容至少间隔几小时，触发时只记 `DSHRESTART_SUBMIT_SKIP` 不发送。**0.10.1 起**由 `guardMaxPerHour` / `guardSameContentHours` 控制，面板上有两个输入框和 5 个按钮（默认「宽松」= 12 次/6 小时） |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动发送：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
 | `noonValley` | `on` | 中午谷时（12:00-14:00）是否算谷时。**0.7.0 起** |
 | `nightValley` | `on` | 夜间谷时（18:00-09:00）是否算谷时。**0.7.0 起** |
@@ -142,7 +142,11 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `offPeakInputPerM` / `offPeakCacheReadPerM` / `offPeakOutputPerM` | 1 / 0.02 / 4 | 谷时单价，同上。峰时 = 北京周一至周五 9:00-12:00、14:00-18:00，其余算谷时（节假日没有表，只按周末算谷） |
 | `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
 | `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 ≤ 阈值就停自动发送，0 = 关。**0.6.0 起** |
-| `loopGuardLevel` | `standard` | 防循环等级：`loose`（宽松：60 分钟内最多 4 次、同内容 6 小时内不重复）/ `standard`（标准：30 分钟 / 2 次 / 12 小时）/ `strict`（严格：15 分钟 / 1 次 / 24 小时）。**0.9.9 起** |
+| `guardMaxPerHour` | 12 | 每小时最多自动发送几次，0 = 不限。**0.10.1 起** |
+| `guardSameContentHours` | 6 | 同样内容至少间隔几小时才再发，0 = 不限。**0.10.1 起** |
+| `guardLevel` | `loose` | 只是面板按钮的高亮状态：`loose` 12/6、`standard` 6/12、`strict` 3/24、`none` 0/0、`custom` 手动改过。真正生效的是上面两个数 |
+| `offPeakEnabled` | `off` | 低价时段的开关（只在「非 DeepSeek 模型」勾选后出现）。`on` 时用下面的自定义时段判断谷时 |
+| `offPeakStart` / `offPeakEnd` | `22:00` / `08:00` | 低价时段起止（HH:MM），跨零点自动算（22:00→08:00 表示夜里整段） |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪（目录）；空 = `$DSH_HOME\restart-dsh\pending`，相对路径按 `$DSH_HOME` 解析。**0.9.0 起按会话分文件**：热备在 `pending\hot\`，冷备在 `pending\cold\`，旧的单文件 `restart-pending.json` 会自动迁进 `hot\` |
 
@@ -197,7 +201,7 @@ restart_dsh({
 
 实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（`conversation.input.for(actx).setDraft`）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 `full` 会整框重写。
 
-## 设置面板（0.10.0）
+## 设置面板（0.10.1）
 
 DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手改 JSON：
 
@@ -268,6 +272,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.10.1**：按用户第二条备注重排。① 冷备唤醒的说明改成「输入后读取当前会话未删冷备；多个用逗号隔开」，没读到冷备时把原因写回输入框（`DSHRESTART_COLD_WAKE`），不再让模型自己去翻文件；② 二级菜单加「低价时段」开关，开了才出现起止时间和谷时三个单价；③「总开销上限」改名「自动发送限额」，`0 = 不限` 写进输入框占位；④ 回填强度备注改成「热备接续文件」；⑤ 防循环从三档下拉改成「每小时最多 / 同内容至少间隔」两个输入框 + 5 个按钮（宽松 12 次/6 小时、标准 6 次/12 小时、严格 3 次/24 小时、不限制、自定义），三档说明文字删掉。
 - **0.10.0**：设置页按用户口径重排。① 去掉「每轮估算」和旧的三单价；② 新增**冷备唤醒词**：在输入框里打「读取接续文件」（可改），插件去读**本会话**还没删除的冷备并写进框里；③ 单价改成**按模型 + 峰谷**：内置 `deepseek-flash` / `deepseek-v4-pro` 的官方价（元/百万 token），模型不在内置表里就去 `api-docs.deepseek.com` 的 `.md` 价格页抓一次（缓存 6 小时），还认不出才按 0.5 元/轮兜底；④ 三个单价扩成**六个**（峰时三个 + 谷时三个），放进二级菜单，只有勾「非 DeepSeek 模型」才出现；⑤ **总开销上限按会话绑定**：从用户最后一次亲手输入开始累计，插件回填的内容不算用户输入，所以循环跑再久也只在同一个窗口里累加。冷备备注改成「不主动读接续，每日首次运行删除超时接续」。
 - **0.9.9**：防循环从写死的「30 分钟 2 次 + 12 小时同内容」改成三档：`loopGuardLevel` = `loose` 宽松（60 分钟最多 4 次、同内容 6 小时）/ `standard` 标准（30 分钟 2 次、12 小时）/ `strict` 严格（15 分钟 1 次、24 小时），面板上直接选。拦截时会说清是哪一档、哪个窗口、几次。脚本版只负责重启和读写接续，自动发送的节流在面板/浏览器那侧，所以脚本版没有对应旋钮。
 - **0.9.8**：每轮花费不再拍脑袋——新增 `lib/usage.mjs` 从会话日志（`$DSH_HOME/sessions/**/session.v4.jsonl.zstd`）里读最近 N 轮的真实 token 用量（`inputTokens` / `cacheReadTokens` / `outputTokens`），按你填的单价折成元，`budgetYuan` 的累计改用它；取不到日志或单价填 0 时退回 `costPerRoundYuan`。新增只读接口 `GET /dsh-restart/usage`（结果缓存 30 秒）。顺手修掉一个一直没生效的闸门：`loopGuard(text)` 没拿到 `state`，里面的「仅谷时」「低余额」「总开销」三段全部抛 ReferenceError 被静默吞掉——现在传了 `state`；预算累计的「次数」也从 `log.length`（函数的参数个数，恒为小常数）改成真实的自动提交次数。

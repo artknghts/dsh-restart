@@ -1,4 +1,4 @@
-// 0.9.9 防循环三档：静态检查 client.js + 用同一张表复算一次判定
+// 0.10.1 防循环：两个输入框（每小时最多 / 同内容间隔小时）+ 五档按钮
 import { readFileSync } from 'node:fs';
 
 let pass = 0, fail = 0;
@@ -9,35 +9,47 @@ function ok(name, cond, detail) {
 
 const src = readFileSync('D:/dsh-test/repos/dsh-restart/lib/client.js', 'utf8');
 
-// 1) 三档表和文案
-ok('有 GUARD_LEVELS loose', /loose:\s*\{\s*label:\s*'宽松',\s*windowMin:\s*60,\s*maxCount:\s*4,\s*dupHours:\s*6\s*\}/.test(src));
-ok('有 GUARD_LEVELS standard', /standard:\s*\{\s*label:\s*'标准',\s*windowMin:\s*30,\s*maxCount:\s*2,\s*dupHours:\s*12\s*\}/.test(src));
-ok('有 GUARD_LEVELS strict', /strict:\s*\{\s*label:\s*'严格',\s*windowMin:\s*15,\s*maxCount:\s*1,\s*dupHours:\s*24\s*\}/.test(src));
+// 1) 五档预设的数值
+ok('宽松 12 次 / 6 小时', /loose:\s*\{\s*label:\s*'宽松',\s*maxPerHour:\s*12,\s*dupHours:\s*6\s*\}/.test(src));
+ok('标准 6 次 / 12 小时', /standard:\s*\{\s*label:\s*'标准',\s*maxPerHour:\s*6,\s*dupHours:\s*12\s*\}/.test(src));
+ok('严格 3 次 / 24 小时', /strict:\s*\{\s*label:\s*'严格',\s*maxPerHour:\s*3,\s*dupHours:\s*24\s*\}/.test(src));
+ok('不限制 0 / 0', /none:\s*\{\s*label:\s*'不限制',\s*maxPerHour:\s*0,\s*dupHours:\s*0\s*\}/.test(src));
+ok('自定义 -1 / -1', /custom:\s*\{\s*label:\s*'自定义',\s*maxPerHour:\s*-1,\s*dupHours:\s*-1\s*\}/.test(src));
 
-// 2) loopGuard 用的是档位参数，不是写死的 30/12
+// 2) loopGuard 用 guardValues 的两个数，不再有时长窗/档位标签
 const start = src.indexOf('function loopGuard');
 const end = src.indexOf('function pressEnter');
 const body = start >= 0 && end > start ? src.slice(start, end) : '';
 ok('loopGuard 找到', body.length > 200, String(body.length));
-ok('窗口用 g.windowMin', body.includes('g.windowMin * 60 * 1000'));
-ok('次数用 g.maxCount', body.includes('g.maxCount'));
-ok('同内容用 g.dupHours', body.includes('g.dupHours * 60 * 60 * 1000'));
-ok('不再写死 30 分钟', !body.includes('30 * 60 * 1000'));
-ok('不再写死 12 小时', !body.includes('12 * 60 * 60 * 1000'));
-ok('拦截语带档位标签', body.includes('g.label + "档：'));
+ok('读 guardValues', body.includes('guardValues(state)'));
+ok('按 60 分钟窗统计', body.includes('now - x.t < 60 * 60 * 1000'));
+ok('次数用 gv.max', body.includes('gv.max'));
+ok('同内容用 gv.dup', body.includes('gv.dup * 60 * 60 * 1000'));
+ok('0 = 不限制（两个 0 都判了）', body.includes('if (gv.max > 0)') && body.includes('if (gv.dup > 0)'));
+ok('不再有 windowMin', !body.includes('windowMin'));
 
-// 3) 面板有下拉，且四档文案对得上
-ok('面板有防循环等级行', src.includes("row('防循环等级'"));
-ok('下拉绑定 loopGuardLevel', src.includes("sel('loopGuardLevel'"));
+// 3) 面板：两个输入框 + 五个按钮 + 自动发送限额
+ok('有每小时最多行', src.includes("row('每小时最多'"));
+ok('有同内容至少间隔行', src.includes("row('同内容至少间隔'"));
+ok('有档位按钮组', src.includes('guardButtons(cfg)'));
+ok('五个预设按钮都渲染', src.includes('Object.keys(GUARD_PRESETS)'));
+ok('自动发送限额行', src.includes("row('自动发送限额'"));
+ok('限额输入框带 0 = 不限占位', src.includes("placeholder: '0 = 不限'"));
+ok('旧的总开销上限行没了', !src.includes("row('总开销上限'"));
+ok('旧的防循环等级下拉没了', !src.includes("sel('loopGuardLevel'"));
 
-// 4) 用同一张表复算：标准档下 30 分钟内第 3 次应被拦、宽松档不该拦
-const LEVELS = { loose: { windowMin: 60, maxCount: 4, dupHours: 6 }, standard: { windowMin: 30, maxCount: 2, dupHours: 12 }, strict: { windowMin: 15, maxCount: 1, dupHours: 24 } };
-const now = Date.now();
-const entries = [0, 10, 20].map((m) => ({ t: now - m * 60 * 1000, head: 'x' }));
-function recentCount(lv) { return entries.filter((x) => now - x.t < LEVELS[lv].windowMin * 60 * 1000).length; }
-ok('标准档 3 次命中拦截', recentCount('standard') >= LEVELS.standard.maxCount, String(recentCount('standard')));
-ok('宽松档 3 次不拦', recentCount('loose') < LEVELS.loose.maxCount, String(recentCount('loose')));
-ok('严格档 1 次就拦', recentCount('strict') >= LEVELS.strict.maxCount, String(recentCount('strict')));
+// 4) 冷备唤醒没读到要回写反馈
+ok('有 wakeFail 反馈', src.includes('function wakeFail(el, why)'));
+ok('没命中本会话冷备时给结论', src.includes("wakeFail(el, '本会话没有未删除的冷备')"));
+ok('冷备为空时给结论', src.includes("wakeFail(el, '没有找到本会话未删除的冷备')"));
+
+// 5) 低价时段二级菜单
+ok('有低价时段开关', src.includes("row('　低价时段'"));
+ok('低价时段关了不渲染谷时框', src.includes("cfg.offPeakEnabled === 'on' ? h('div', { 'data-dr-sub2': '' }"));
+
+// 6) 备注文案
+ok('冷备唤醒备注照用户原话', src.includes('输入后读取当前会话未删冷备；多个用逗号隔开'));
+ok('回填强度备注改成热备', src.includes('不回填也会读取热备接续文件'));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

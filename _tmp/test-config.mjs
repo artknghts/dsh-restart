@@ -48,22 +48,28 @@ r = saveConfig({ coldKeepDays: 3.9 });
 c = readConfig();
 ok('冷备天数向下取整', c.coldKeepDays === 3, String(c.coldKeepDays));
 
-// 7) 防循环等级：默认 standard
+// 7) 防循环：默认宽松 12 次/小时、同内容 6 小时
 writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7 }), 'utf8');
 c = readConfig();
-ok('防循环等级默认 standard', c.loopGuardLevel === 'standard', String(c.loopGuardLevel));
+ok('防循环默认宽松', c.guardLevel === 'loose' && c.guardMaxPerHour === 12 && c.guardSameContentHours === 6, JSON.stringify([c.guardLevel, c.guardMaxPerHour, c.guardSameContentHours]));
 
-// 8) 三种等级都能存回来
-for (const lv of ['loose', 'standard', 'strict']) {
-  r = saveConfig({ loopGuardLevel: lv });
-  c = readConfig();
-  ok('防循环等级可存 ' + lv, r.ok === true && c.loopGuardLevel === lv, String(c.loopGuardLevel));
-}
-
-// 9) 非法等级归一成 standard
-r = saveConfig({ loopGuardLevel: 'whatever' });
+// 8) 旧三档配置自动迁移成次数/小时
+writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7, loopGuardLevel: 'strict' }), 'utf8');
 c = readConfig();
-ok('非法等级归 standard', r.ok === true && c.loopGuardLevel === 'standard', String(c.loopGuardLevel));
+ok('旧 strict 迁成 3 次/24 小时', c.guardMaxPerHour === 3 && c.guardSameContentHours === 24 && c.guardLevel === 'strict', JSON.stringify([c.guardMaxPerHour, c.guardSameContentHours, c.guardLevel]));
+
+// 9) 每次能改，非法等级归一成 loose
+r = saveConfig({ guardLevel: 'custom', guardMaxPerHour: 0, guardSameContentHours: 0 });
+c = readConfig();
+ok('自定义 0 = 不限制 能存回', r.ok === true && c.guardMaxPerHour === 0 && c.guardSameContentHours === 0 && c.guardLevel === 'custom', JSON.stringify([c.guardMaxPerHour, c.guardSameContentHours, c.guardLevel]));
+r = saveConfig({ guardLevel: 'whatever' });
+c = readConfig();
+ok('非法等级归 loose', r.ok === true && c.guardLevel === 'loose', String(c.guardLevel));
+
+// 10) 低价时段开关与起止时间
+r = saveConfig({ pricingMode: 'manual', offPeakEnabled: 'on', offPeakStart: '23:30', offPeakEnd: '07:15' });
+c = readConfig();
+ok('低价时段可存回', r.ok === true && c.offPeakEnabled === 'on' && c.offPeakStart === '23:30' && c.offPeakEnd === '07:15', JSON.stringify([c.offPeakEnabled, c.offPeakStart, c.offPeakEnd]));
 
 rmSync(base, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
