@@ -26,14 +26,30 @@ const RELAUNCH_PS1 = join(here, 'scripts', 'relaunch.ps1');
 const LOG = join(dshHome(), 'restart-dsh.log');
 
 // 从工具执行上下文里取会话 id / 工作区，供「按会话分文件」用
+// 2026-12-05 21:31 踩坑：只读 header.meta.cwd 拿到的是 D:\.dsh\profiles\desktop（启动目录），
+// 接续记录就被写进了 profile 的 AGENTS.md，工作区里根本看不见 = 用户说的「没有回填和接续」。
+// 现在按候选顺序取，并拒绝 profiles 目录；取到哪个字段会写进日志，下次重启一看便知。
+function isProfileDir(p) {
+  return /[\\/]profiles[\\/][^\\/]+$/i.test(String(p || ''));
+}
 function execContext(exec) {
   const s = exec && exec.agent && exec.agent.session;
   const header = (s && s.header) || {};
   const meta = header.meta || {};
   const id = header.id || (s && s.id) || '';
+  const candidates = [s && s.cwd, header.cwd, meta.cwd, exec && exec.cwd];
+  let cwd = '';
+  let picked = 'none';
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    const v = typeof c === 'string' ? c : (c && typeof c.path === 'string' ? c.path : '');
+    if (v && !isProfileDir(v)) { cwd = v; picked = ['session.cwd', 'header.cwd', 'header.meta.cwd', 'exec.cwd'][i]; break; }
+  }
+  log('工具上下文：sessionId=' + (typeof id === 'string' ? id : '')
+    + ' cwd=' + cwd + '（来源=' + picked + '，候选=' + JSON.stringify(candidates.map((x) => (typeof x === 'string' ? x : null))) + '）');
   return {
     sessionId: typeof id === 'string' ? id : (id && id.toString ? id.toString() : ''),
-    cwd: String(meta.cwd || ''),
+    cwd: cwd || '',
   };
 }
 
@@ -76,6 +92,8 @@ function refreshLiveBalance(ctx) {
 
 let armed = null;
 let armTimer = null;
+// 武装之后等 turn-stopping 的上限；到点只撤武装，不杀进程（见下方注释）。
+const WATCHDOG_MS = 5 * 60 * 1000;
 
 function log(m) {
   try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {}
@@ -532,14 +550,17 @@ export function apply(ctx) {
       }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
-      // 定时兜底：钩子没来（或没被派发）时，20 秒后照样重启，别让用户干等
+      // 2026-12-05 21:31 事故：这里原来有个「20 秒盲兜底」——从调用工具那一刻起算，
+      // 长回合的回复还没生成完就先 fire，进程连人带回复一起被掐（日志里那条「20 秒定时兜底（钩子没到）」）。
+      // 工作票的 outputDone 是自签的、机器核验不了，所以这个兜底等于把唯一的真闸门绕过去了。
+      // 现在只认 agent/turn-stopping：它才是「本回合确实结束了」的硬信号。
+      // 钩子要是一直不来，就撤掉武装、只在日志里报错，绝不主动关进程。
       if (armTimer) clearTimeout(armTimer);
       armTimer = setTimeout(() => {
         if (!armed) return;
-        const a = armed;
         armed = null;
-        fire(a.reason, '20 秒定时兜底（钩子没到）');
-      }, 20000);
+        log('武装超时：' + (WATCHDOG_MS / 1000) + ' 秒内没等到 turn-stopping 钩子，已撤掉武装，进程不动（这次不会自己重启了）。');
+      }, WATCHDOG_MS);
       if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();
       const lines = [
