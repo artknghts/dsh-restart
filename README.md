@@ -254,7 +254,7 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 - **版本 + 检查更新**——显示当前版本，点一下读 GitHub 最新 release 对比：有新版会给出下载地址，本机比发布版新也会直说。**只查不下载**，装还是你自己动手
 - **★ 去 GitHub 点星**——跳到仓库
 
-保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**（反过来，手改 JSON 后点「重新读取」也能看到——它只是把磁盘上的配置再读一遍，丢弃页面上还没保存的改动，不写盘）。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `pending` 目录）和「恢复默认」。
+保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**。「重新读取」是反过来：它去问脚本版要「脚本实际读到的设置」，只更新前摇/后摇/体面等待/热备时长/冷备保留/接续路径这几项（插件专用的回填、自动发送、额度不动），所以手改 JSON、或者脚本和插件默认值不一致时，以脚本为准；这个按钮不写盘。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `pending` 目录）和「恢复默认」。
 
 生效时机：回填 / 自动发送 → 下一轮重启后立刻按新值跑；前摇 / 后摇 / 体面等待 → 下一次调用 `restart_dsh` 时读。面板本身改完不用重启 DSH（客户端会被热重挂），但**新装的第一版仍需重启一次**，让宿主把这一节注册进去。
 ## 日志
@@ -304,6 +304,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.7**：「重新读取」改成读**脚本版**的设置——面板不再只把 `config.json` 重读一遍，而是跑脚本自己的 `Get-DshRestartConfig`（`scripts\dsh-restart-read-config.ps1`），拿到脚本实际会用的值（含默认值补齐和老字段迁移），只更新前摇/后摇/体面等待/热备时长/冷备保留/接续路径这几项；回填强度、自动发送、额度这些插件专用项不动。读不到脚本（没生成、PowerShell 失败）时给出原因，不会把面板清空。新增只读接口 `GET /dsh-restart/script-config`。
 - **0.9.6**：热备时长的单位从「小时」改成「分钟」，默认 30，面板直接显示 30 而不是 0.5。`config.json` 里的字段改名 `pendingTtlMinutes`；读到 0.9.0–0.9.5 的 `pendingTtlHours` 会自动乘 60 迁过来，0.8 时代的 `pendingTtlHours: 6`（没有 `coldKeepDays`）仍按旧语义迁成 30 分钟。脚本版的 `dsh-restart-config.ps1` / `dsh-restart-pending.ps1` 同步改成分钟。
 - **0.9.5**：脚本版补齐到和插件版同一套语义。新增 `scripts\dsh-restart-pending.ps1`（PowerShell 写的热备/冷备、按会话/工作区分文件、AGENTS.md 标记块），`restart-dsh.ps1` 支持 `-List / -Read / -Read -Cold / -Clear / -Clear -All / -Clear -ColdOnly / -WriteOnly`，和插件版共用 `config.json` 与 `pending\`。插件启动时把自带脚本同步到 `$DSH_HOME\restart-dsh\scripts\`，设置页加了「生成/更新脚本版」按钮。顺带修了 `dsh-restart-config.ps1` 两个老问题：`pendingTtlHours` 用 `[int]` 读会把 0.5 变 0、默认值还是 6。所有 `.ps1` 统一 UTF-8 带 BOM——没 BOM 时 PowerShell 5.1 把中文读成乱码，测试脚本当场语法错误。
 - **0.9.4**：修「热备时长」显示 6 小时——两个原因。① 0.9.0 换成热备/冷备后默认值改成 0.5 小时，但老 `config.json` 里还存着 0.8 时代的 `pendingTtlHours: 6`，读配置时旧值盖过了新默认；现在读到「没有 `coldKeepDays` 字段的配置」就当成老配置，自动把 6 迁成 0.5。② 读配置/存配置对 `pendingTtlHours` 用了 `Math.floor`，0.5 会被抹成 0——热备刚写就过期。现在这个字段按两位小数保留，面板输入框也允许 0.1 步进，说明里写了「0.5 = 30 分钟」。

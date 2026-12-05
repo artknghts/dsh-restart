@@ -393,6 +393,71 @@ function registerScriptRoute(ctx) {
   attempt(0);
 }
 
+// 0.9.7：「重新读取」改成读脚本版设置。
+// 跑脚本自己的 Get-DshRestartConfig（dsh-restart-read-config.ps1），只把脚本真正用到的那几项回给面板；
+// 面板上插件专用的项（回填强度、自动发送、额度、低余额阈值）不跟着变，免得一次重读把用户还没保存的编辑抹掉。
+const SCRIPT_SETTING_KEYS = ['preDelaySec', 'relaunchDelaySec', 'gracefulWaitSec', 'pendingTtlMinutes', 'coldKeepDays', 'exePath', 'pendingPath'];
+function readScriptConfig() {
+  return new Promise((resolve) => {
+    const file = join(restartRoot(), 'scripts', 'dsh-restart-read-config.ps1');
+    if (!existsSync(file)) { resolve({ ok: false, why: '脚本版还没生成，先点「生成/更新脚本版」' }); return; }
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
+    } catch (e) { resolve({ ok: false, why: '启动 PowerShell 失败：' + String((e && e.message) || e) }); return; }
+    let out = '';
+    let err = '';
+    let settled = false;
+    const done = (obj) => { if (settled) return; settled = true; try { clearTimeout(timer); } catch {} resolve(obj); };
+    const timer = setTimeout(() => { try { child.kill(); } catch {} done({ ok: false, why: '读脚本版设置超时（15 秒）' }); }, 15000);
+    child.stdout.on('data', (d) => { if (out.length < 65536) out += d; });
+    child.stderr.on('data', (d) => { if (err.length < 4096) err += d; });
+    child.on('error', (e) => done({ ok: false, why: String((e && e.message) || e) }));
+    child.on('exit', (code) => {
+      if (code !== 0) return done({ ok: false, why: '脚本版退出码 ' + code + '：' + ((err.trim() || out.trim()).slice(0, 160)) });
+      const line = String(out).split(/\r?\n/).map((s) => s.trim()).find((s) => s.startsWith('{'));
+      let cfg = null;
+      try { cfg = JSON.parse(line); } catch (e) {}
+      if (!cfg) return done({ ok: false, why: '脚本版没返回 JSON：' + out.trim().slice(0, 160) });
+      const picked = {};
+      for (const k of SCRIPT_SETTING_KEYS) if (Object.prototype.hasOwnProperty.call(cfg, k)) picked[k] = cfg[k];
+      log('脚本版设置已读出：' + JSON.stringify(picked));
+      done({ ok: true, config: picked, configPath: cfg.configPath, configExists: !!cfg.configExists });
+    });
+  });
+}
+
+function registerScriptConfigRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/script-config';
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    const method = String((req && req.method) || 'GET').toUpperCase();
+    if (method !== 'GET') return send(405, { error: 'method not allowed' });
+    readScriptConfig().then((r) => send(r.ok ? 200 : 500, r)).catch((e) => send(500, { ok: false, why: String((e && e.message) || e) }));
+  };
+  const attempt = (n) => {
+    let ws;
+    try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
+    if (ws && typeof ws.register === 'function') {
+      const route = { kind: 'exact', path: ROUTE_PATH, handler };
+      try {
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+        log('已注册脚本版设置接口 ' + ROUTE_PATH);
+        return;
+      } catch (e) { log('脚本版设置接口注册失败：' + (e && e.message ? e.message : e)); return; }
+    }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('脚本版设置接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 function registerOpenDirRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/open-pending-dir';
   const handler = (req, res) => {
@@ -591,6 +656,7 @@ export function apply(ctx) {
   registerBalanceRoute(ctx);
   registerUpdateRoute(ctx);
   registerScriptRoute(ctx);
+  registerScriptConfigRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
