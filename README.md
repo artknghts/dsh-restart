@@ -121,7 +121,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `restoreDefaultText` | `已重启` | 选 `default` 档时写进框里的那句话 |
 | `pendingTtlMinutes` | 30 | 热备时长（分钟）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备。默认 30 分钟，可填小数 |
 | `coldKeepDays` | 7 | 冷备保留天数：热备超时后转冷备，保留这么多天；每天首次运行清一次过期冷备。冷备**不会**自动读，只有用户明确说「读取接续文件」时才读 |
-| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
+| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程一个时间窗内最多自动发几次、同样内容多少小时内不再重复发，触发时只记 `DSHRESTART_SUBMIT_SKIP` 不发送。0.9.9 起档位可调（见 `loopGuardLevel`），默认「标准」= 30 分钟 / 2 次 / 12 小时 |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动发送：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
 | `noonValley` | `on` | 中午谷时（12:00-14:00）是否算谷时。**0.7.0 起** |
 | `nightValley` | `on` | 夜间谷时（18:00-09:00）是否算谷时。**0.7.0 起** |
@@ -133,6 +133,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `priceOutputPerM` | 0 | 输出单价，元/百万 token。**0.9.8 起** |
 | `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
 | `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 ≤ 阈值就停自动发送，0 = 关。**0.6.0 起** |
+| `loopGuardLevel` | `standard` | 防循环等级：`loose`（宽松：60 分钟内最多 4 次、同内容 6 小时内不重复）/ `standard`（标准：30 分钟 / 2 次 / 12 小时）/ `strict`（严格：15 分钟 / 1 次 / 24 小时）。**0.9.9 起** |
 | `loopGuardLevel` | `standard` | 自动发送的防循环档：`loose` 宽松（60 分钟最多 4 次、同内容 6 小时）/ `standard` 标准（30 分钟 2 次、12 小时）/ `strict` 严格（15 分钟 1 次、24 小时）。**0.9.9 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪（目录）；空 = `$DSH_HOME\restart-dsh\pending`，相对路径按 `$DSH_HOME` 解析。**0.9.0 起按会话分文件**：热备在 `pending\hot\`，冷备在 `pending\cold\`，旧的单文件 `restart-pending.json` 会自动迁进 `hot\` |
@@ -180,71 +181,15 @@ restart_dsh({
 
 ### 把接续写回输入框（0.4.0）
 
-- 插件的客户端半（
-`
-lib/client.js
-`
-，跑在渲染进程）在界面起来后调 
-`
-GET /dsh-restart/pending
-`
- 取接续，等输入框就绪再把文本插进去；
-- 强度由 
-`
-restoreDraft
-`
- 决定：
-`
-off
-`
- 不写、
-`
-light
-`
- 只在框是空的时候写（不覆盖你正在打的字）、
-`
-full
-`
- 覆盖整框；
-- 写成功后会 
-`
-POST /dsh-restart/pending {consume:true}
-`
- 通知 node 半把记录和 
-`
-AGENTS.md
-`
- 标记块清掉，避免每次重启都重复填同一段；
-- 结果记在渲染进程 localStorage 的 
-`
-dsh-restart:restore
-`
-：
-`
-DSHRESTART_RESTORE_OK
-`
- / 
-`
-_SKIP
-`
- / 
-`
-_FAIL
-`
- 加原因和时间，出问题先看它；
+- 插件的客户端半（`lib/client.js`，跑在渲染进程）在界面起来后调 `GET /dsh-restart/pending` 取接续，等输入框就绪再把文本插进去；
+- 强度由 `restoreDraft` 决定：`off` 不写、`light` 只在框是空的时候写（不覆盖你正在打的字）、`full` 覆盖整框；
+- 写成功后会 `POST /dsh-restart/pending {consume:true}` 通知 node 半把记录和 `AGENTS.md` 标记块清掉，避免每次重启都重复填同一段；
+- 结果记在渲染进程 localStorage 的 `dsh-restart:restore`：`DSHRESTART_RESTORE_OK` / `_SKIP` / `_FAIL` 加原因和时间，出问题先看它；
 - 重启后你会发现框里已经躺好那段字，看一眼、按回车就接上了。
 
-实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（
-`
-conversation.input.for(actx).setDraft
-`
-）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 
-`
-full
-`
- 会整框重写。
+实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（`conversation.input.for(actx).setDraft`）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 `full` 会整框重写。
 
-## 设置面板（0.5.0）
+## 设置面板（0.9.9）
 
 DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手改 JSON：
 
@@ -253,6 +198,9 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 - **冷备保留**（天）——默认 7；热备超时后转进冷备，每天首次运行清一次过期的
 - **回填强度**——`off` 不写回 / `light` 框里没字才写 / `full` 覆盖整框
 - **自动发送**——回填后自动敲回车；默认关
+- **防循环等级**——宽松 / 标准 / 严格，管自动发送的节流：多久内最多发几次、同一段内容多久内不重复发
+- **用量取的轮数 / 实测用量**——自动发送的花费按会话日志里最近几轮的真实 token 用量估算，这几行告诉你取了几轮、平均多少 token
+- **输入单价 / 缓存读单价 / 输出单价**（元/百万 token）——填了才把 token 折成钱；不填就用「每轮估算」兜底
 - **总开销上限 / 每轮估算**（元）——自动发送累计估算到这个数就停；`0` = 不限。**这是估算，不是账单**：宿主不告诉插件这一轮花了多少钱，所以用「自动提交次数 × 每轮估算」近似，成本高的话把每轮估算调大一点
 - **接续存放路径**——留空就是默认的 `$DSH_HOME\restart-dsh\pending`（里面 `hot\` 热备、`cold\` 冷备）
 - **脚本版**——「生成/更新脚本版」把插件自带的脚本复制到 `$DSH_HOME\restart-dsh\scripts\`，不装 DSH 也能用；它和面板读写同一份配置、同一个接续目录
@@ -262,6 +210,7 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**。「重新读取」是反过来：它去问脚本版要「脚本实际读到的设置」，只更新前摇/后摇/体面等待/热备时长/冷备保留/接续路径这几项（插件专用的回填、自动发送、额度不动），所以手改 JSON、或者脚本和插件默认值不一致时，以脚本为准；这个按钮不写盘。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `pending` 目录）和「恢复默认」。
 
 生效时机：回填 / 自动发送 → 下一轮重启后立刻按新值跑；前摇 / 后摇 / 体面等待 → 下一次调用 `restart_dsh` 时读。面板本身改完不用重启 DSH（客户端会被热重挂），但**新装的第一版仍需重启一次**，让宿主把这一节注册进去。
+
 ## 日志
 
 `$DSH_HOME\restart-dsh.log`（默认 `%USERPROFILE%\.dsh\restart-dsh.log`）。插件、`restart.ps1`、`relaunch.ps1` 都写这一份：`apply()` / `注册成功` / `turn-stopping 到达` / `触发重启` / `收到重启请求` / `[relaunch]` 都在里面，按时间顺序看就能判断重启是谁触发的、走到哪一步。
@@ -277,7 +226,7 @@ Get-Content "$env:DSH_HOME\restart-dsh.log" -Tail 40
 正常的一次重启在日志里应该连着出现这六行（顺序固定）：
 
 ```
-已注册工具 restart_dsh (v0.3.10)
+已注册工具 restart_dsh (v0.9.9)
 turn-stopping 到达；armed=yes
 触发重启（turn-stopping 钩子）
 收到重启请求：前摇 10s / 后摇 20s，原因=...
@@ -338,6 +287,8 @@ turn-stopping 到达；armed=yes
 
 - **v0.3.11**：新增 `dsh-restart.config.json`——前后摇、体面等待、接续过期时长、拉起的 exe 路径都能改（工具版与脚本版共用）；新增脚本版入口 `scripts\restart-dsh.ps1` / `.cmd`。
 
-- **0.5.0**：设置页多了「自动重启」一节（前后摇、回填强度、自动发送、总开销上限、接续路径、点星）；自动发送新增总开销闸（估算制）。\n\n## 许可
+- **0.5.0**：设置页多了「自动重启」一节（前后摇、回填强度、自动发送、总开销上限、接续路径、点星）；自动发送新增总开销闸（估算制）。
+
+## 许可
 
 MIT
