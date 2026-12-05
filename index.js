@@ -192,17 +192,13 @@ export function apply(ctx) {
       return { text: parts.join(' ') };
     },
   }));
-}
-
   // 诊断：注册完立刻回读这把 ctx 的注册表。若 definitions() 里看不到刚注册的三个，
   // 说明注册进了作用域外（scoped layer）——插件视角能注册、agent 视角看不见。
   try {
     const defs = ctx.tools.definitions ? ctx.tools.definitions() : null;
     if (defs) {
       const names = defs.map((d) => d && d.name);
-      log('注册表回读：共 ' + names.length + ' 个，含自身=' + names.includes('restart_dsh')
-        + '，含 bili_search=' + names.includes('bili_search')
-        + '，含 tieba_reply=' + names.includes('tieba_reply'));
+      log('注册表回读：共 ' + names.length + ' 个，含自身=' + names.includes('restart_dsh') + '，全部=' + names.join(','));
     } else {
       log('注册表回读：definitions() 不可用');
     }
@@ -210,4 +206,5 @@ export function apply(ctx) {
   } catch (e) {
     log('注册表回读出错：' + (e && e.message ? e.message : e));
   }
+}
 // 没有 default 导出：见文件顶部 inject 处的说明。
