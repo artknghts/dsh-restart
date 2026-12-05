@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import {
   writePending, readPending, clearPending,
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
+  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold,
 } from './lib/pending.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
@@ -23,6 +24,18 @@ const here = dirname(fileURLToPath(import.meta.url));
 const RESTART_PS1 = join(here, 'scripts', 'restart.ps1');
 const RELAUNCH_PS1 = join(here, 'scripts', 'relaunch.ps1');
 const LOG = join(dshHome(), 'restart-dsh.log');
+
+// 从工具执行上下文里取会话 id / 工作区，供「按会话分文件」用
+function execContext(exec) {
+  const s = exec && exec.agent && exec.agent.session;
+  const header = (s && s.header) || {};
+  const meta = header.meta || {};
+  const id = header.id || (s && s.id) || '';
+  return {
+    sessionId: typeof id === 'string' ? id : (id && id.toString ? id.toString() : ''),
+    cwd: String(meta.cwd || ''),
+  };
+}
 
 function pluginVersion() {
   try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
@@ -131,12 +144,15 @@ function registerPendingRoute(ctx) {
   nightValley: cfg.nightValley,
       restoreDefaultText: cfg.restoreDefaultText,
       pendingTtlHours: cfg.pendingTtlHours,
+      coldKeepDays: cfg.coldKeepDays,
+      coldCount: (() => { try { return listCold().length; } catch { return 0; } })(),
       budgetYuan: cfg.budgetYuan,
       balanceYuan: liveBalance && liveBalance.ok ? liveBalance.balance : 0,
       balanceAt: liveBalance && liveBalance.at ? liveBalance.at : 0,
       lowBalanceStopYuan: cfg.lowBalanceStopYuan,
       costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
+      pendingId: rec ? rec.id : null,
       restartArmed: armed !== null,
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
@@ -161,9 +177,10 @@ function registerPendingRoute(ctx) {
         try { body = JSON.parse(raw || '{}'); } catch {}
         if (body && body.consume === true) {
           const rec = readPending();
-          const had = clearPending();
-          const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());
-          log('客户端已消费接续记录：had=' + had + '，AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason)));
+          const removed = clearPending({ id: (body && body.id) || (rec && rec.id) });
+          const had = removed.length > 0;
+          const r = removeAgentsBlock((removed[0] && removed[0].cwd) || (rec && rec.cwd) || process.cwd());
+          log('客户端已消费接续记录：id=' + ((body && body.id) || (rec && rec.id) || '-') + '，had=' + had + '，AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason)));
           return send(200, { ok: true, cleared: had });
         }
         return send(200, { ok: true });
@@ -362,12 +379,23 @@ export function apply(ctx) {
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
   try {
-    const rec = readPending();
-    if (rec && rec.fresh) {
-      const r = ensureAgentsBlock(rec.cwd || process.cwd(), rec);
-      startupNote = r.ok ? ('已把待执行写入 ' + r.file) : ('待执行存在但写入失败：' + r.reason);
-      process.stderr.write('[dsh-restart] ' + startupNote + '\n');
+    // 0.9.0：先做冷备维护（每天首次清过期冷备），再把超时热备搬进冷备，
+    // 最后按工作区把仍热着的接续分别注入各自的 AGENTS.md（多会话不会互相覆盖）。
+    const cold = purgeCold();
+    if (!cold.skipped && cold.removed > 0) log('冷备清理：删掉 ' + cold.removed + ' 条超期记录');
+    const moved = promoteExpired();
+    if (moved.length > 0) log('热备超时转冷备：' + moved.length + ' 条');
+    const byCwd = new Map();
+    for (const rec of listHot()) {
+      const cwd = rec.cwd || process.cwd();
+      if (!byCwd.has(cwd)) byCwd.set(cwd, []);
+      byCwd.get(cwd).push(rec);
     }
+    for (const [cwd, recs] of byCwd) {
+      const r = ensureAgentsBlock(cwd, recs);
+      startupNote += (r.ok ? ('已把 ' + recs.length + ' 条待执行写入 ' + r.file) : ('待执行存在但写入失败：' + r.reason)) + '；';
+    }
+    if (startupNote) process.stderr.write('[dsh-restart] ' + startupNote + '\n');
   } catch (err) {
     process.stderr.write('[dsh-restart] 启动检查待执行失败：' + (err && err.message ? err.message : err) + '\n');
   }
@@ -410,14 +438,16 @@ export function apply(ctx) {
       const needContinuation = pendingText !== '';
       const reason = String(args.reason || '');
       // cwd 默认取“调用者所在会话的工作区”，取不到才退回 process.cwd()（后者是 profile 目录）
-      const sessionCwd = exec && exec.agent && exec.agent.session && exec.agent.session.header
-        && exec.agent.session.header.meta && exec.agent.session.header.meta.cwd;
-      const cwd = String(args.cwd || sessionCwd || process.cwd());
+      const ctxInfo = execContext(exec);
+      const cwd = String(args.cwd || ctxInfo.cwd || process.cwd());
       const finalPending = needContinuation ? pendingText : '（本次重启：判定无需接续。上一轮的上下文请查阅对话记录。）';
       let rec; let w;
-      try { rec = writePending({ pending: finalPending, reason, cwd }); }
+      try { rec = writePending({ pending: finalPending, reason, cwd, sessionId: ctxInfo.sessionId }); }
       catch (e) { return '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）'; }
-      try { w = ensureAgentsBlock(cwd, rec); }
+      try {
+        const sameCwd = listHot().filter((r) => String(r.cwd || '').toLowerCase() === cwd.toLowerCase());
+        w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
+      }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
       // 定时兜底：钩子没来（或没被派发）时，20 秒后照样重启，别让用户干等
@@ -446,17 +476,36 @@ export function apply(ctx) {
 
   reg(defineToolCompat({
     name: 'pending_read',
-    description: '读上一次重启留下的接续记录。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
-    parameters: { clear: { type: 'boolean', description: '读完后是否清除，默认 false' } },
+    description:
+      '读上一次重启留下的接续记录。默认只读热备（未超时的）；cold=true 才读冷备——'
+      + '只有在用户明确说「读取接续文件」时才传 cold。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
+    parameters: {
+      clear: { type: 'boolean', description: '读完后是否清除，默认 false' },
+      cold: { type: 'boolean', description: '读冷备（超时归档的那份）而不是热备；用户明确要「读取接续文件」时才传 true' },
+    },
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
-    execute: async (args = {}) => {
-      const rec = readPending();
+    execute: async (args = {}, exec) => {
+      const info = execContext(exec);
+      if (args.cold === true) {
+        let cold = [];
+        try { cold = listCold(); } catch {}
+        if (cold.length === 0) return describe(null, { cold: true });
+        if (args.clear === true) {
+          let removed = [];
+          try { removed = clearCold(); } catch {}
+          return describeColdList(cold) + '\n\n（冷备已清掉 ' + removed.length + ' 条）';
+        }
+        return describeColdList(cold);
+      }
+      const rec = readPending({ cwd: info.cwd, sessionId: info.sessionId });
       const body = describe(rec);
       if (!rec) return body;
       if (args.clear === true) {
-        clearPending();
-        const r = removeAgentsBlock(rec.cwd || process.cwd());
-        return body + (r.ok ? '\n\n（已清除记录与 AGENTS.md 里的标记块）' : ('\n\n（记录已清，但 AGENTS.md 清理失败：' + r.reason + '）'));
+        const removed = clearPending({ id: rec.id });
+        const r = removeAgentsBlock(rec.cwd || info.cwd || process.cwd());
+        return body + ((removed.length > 0)
+          ? (r.ok ? '\n\n（已清除记录与 AGENTS.md 里的标记块）' : ('\n\n（记录已清，但 AGENTS.md 清理失败：' + r.reason + '）'))
+          : '\n\n（这条记录已经不在盘上了，可能被客户端先消费了）');
       }
       return body;
     },
@@ -467,15 +516,17 @@ export function apply(ctx) {
     description: '撤销尚未触发的重启武装，并清掉接续记录与 AGENTS.md 里那段标记块。',
     parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
-    execute: async () => {
+    execute: async (_args = {}, exec) => {
       const wasArmed = armed !== null;
       armed = null;
       if (armTimer) { clearTimeout(armTimer); armTimer = null; }
-      const rec = readPending();
-      const had = clearPending();
-      const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());
+      const info = execContext(exec);
+      let removed = [];
+      try { removed = clearPending({ cwd: info.cwd || undefined }); } catch {}
+      if (removed.length === 0) { try { removed = clearPending({ all: true }); } catch {} }
+      const r = removeAgentsBlock((removed[0] && removed[0].cwd) || info.cwd || process.cwd());
       const parts = [wasArmed ? '已撤销重启武装。' : '当前没有已武装的重启。'];
-      parts.push(had ? ('接续记录已清；AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason))) : '本来就没有接续记录。');
+      parts.push(removed.length > 0 ? ('接续记录已清 ' + removed.length + ' 条；AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason))) : '本来就没有接续记录。');
       return parts.join(' ');
     },
   }));

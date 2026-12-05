@@ -65,7 +65,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 
 ⚠️ **设置面板只对插件版有效。** 脚本版没有面板，节奏、路径、接续时长只能手改配置文件（下一节）或在命令行传参。另外两点差异：
 
-- 脚本版不会把接续写进工作区 `AGENTS.md`（那是插件版的行为），新会话要自己 `pending_read` 或直接看 `restart-pending.json`；
+- 脚本版不会把接续写进工作区 `AGENTS.md`（那是插件版的行为），新会话要自己 `pending_read` 或直接看 `pending\hot\` 下的文件；
 - 脚本版日志里会多一行「提醒：本次不是工作票」，因为手工跑没人替你签「回复已发完」。
 
 ## 配置文件
@@ -87,7 +87,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   "costPerRoundYuan": 0.5,
   "balanceYuan": 20,
   "lowBalanceStopYuan": 3,
-  "pendingTtlHours": 6,
+  "pendingTtlHours": 0.5,
+  "coldKeepDays": 7,
   "exePath": "D:\\deepseek H\\DeepSeek Harness.exe",
   "pendingPath": ""
 }
@@ -100,7 +101,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
 | `restoreDraft` | `light` | 接续文件回填强度：`off`（不回填）/ `default`（固定文本回填：写 `restoreDefaultText`）/ `light`（轻量回填：框里已有字就跳过）/ `full`（全量回填：覆盖整框）。**0.4.0 起生效；0.6.1 把「默认值回填」改名为「固定文本回填」**。注意 `off` 只是不往框里写，接续文件照样会被读出来（`pending_read` 还能看到） |
 | `restoreDefaultText` | `已重启` | 选 `default` 档时写进框里的那句话 |
-| `pendingTtlHours` | 6 | 接续记录多久算过期（过期不再回填） |
+| `pendingTtlHours` | 0.5 | 热备时长（小时）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备 |
+| `coldKeepDays` | 7 | 冷备保留天数：热备超时后转冷备，保留这么多天；每天首次运行清一次过期冷备。冷备**不会**自动读，只有用户明确说「读取接续文件」时才读 |
 | `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动发送：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
 | `noonValley` | `on` | 中午谷时（12:00-14:00）是否算谷时。**0.7.0 起** |
@@ -110,7 +112,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
 | `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 <= 阈值就停自动发送，0 = 关。**0.6.0 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
-| `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
+| `pendingPath` | 空 | 接续记录放哪（目录）；空 = `$DSH_HOME\restart-dsh\pending`，相对路径按 `$DSH_HOME` 解析。**0.9.0 起按会话分文件**：热备在 `pending\hot\`，冷备在 `pending\cold\`，旧的单文件 `restart-pending.json` 会自动迁进 `hot\` |
 
 工具版和脚本版读同一份文件：手改一次两边都生效。
 ## 用法
@@ -145,8 +147,10 @@ restart_dsh({
 
 写入后：
 
-- 记录保存到 `$DSH_HOME/restart-pending.json`（6 小时内有效，超时视为过期）；
-- 同一段内容会被写进该工作区 `AGENTS.md` 顶部的标记块（`<!-- dsh-restart:pending:begin -->` … `<!-- dsh-restart:pending:end -->`），新会话一进这个工作区就会读到；
+- 记录按会话分文件落到 `$DSH_HOME\restart-dsh\pending\hot\<会话>.json`（拿不到会话 id 时按工作区路径取键）；
+- **热备默认 30 分钟**：没超时，不管回填档是 `off` 还是 `full`，这条都会被读（`AGENTS.md` 注入 + `pending_read`）；
+- 超时后自动搬进 `pending\cold\`，默认留 7 天，每天首次运行清一次过期的——冷备**不会自动读**，只有你在对话里明确说「读取接续文件」，模型才会 `pending_read({cold:true})` 去读；
+- 同一段内容会被写进该工作区 `AGENTS.md` 顶部的标记块（`<!-- dsh-restart:pending:begin -->` … `<!-- dsh-restart:pending:end -->`），多会话的记录合并成一块，新会话一进这个工作区就会读到；
 - 重启后由 `pending_read` 读出全文；`pending_read({clear:true})` 或 `pending_clear` 清除（同时删掉 `AGENTS.md` 里那段）。
 
 设计取舍：没有做“自动重放对话”。重放需要宿主提供“以某会话继续”的接口，插件层拿不到；而一段人/模型都看得懂的待执行 + 工作区可见的注入点，是能在插件层可靠做到的最小闭环。
@@ -226,10 +230,10 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 - **回填强度**——`off` 不写回 / `light` 框里没字才写 / `full` 覆盖整框
 - **自动发送**——回填后自动敲回车；默认关
 - **总开销上限 / 每轮估算**（元）——自动发送累计估算到这个数就停；`0` = 不限。**这是估算，不是账单**：宿主不告诉插件这一轮花了多少钱，所以用「自动提交次数 × 每轮估算」近似，成本高的话把每轮估算调大一点
-- **接续存放路径**——留空就是 `$DSH_HOME\restart-pending.json`
+- **接续存放路径**——留空就是默认的 `$DSH_HOME\restart-dsh\pending`（里面 `hot\` 热备、`cold\` 冷备）
 - **★ 去 GitHub 点星**——跳到仓库
 
-保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**（反过来，手改 JSON 后点「重新读取」也能看到——它只是把磁盘上的配置再读一遍，丢弃页面上还没保存的改动，不写盘）。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `restart-pending.json` 所在目录）和「恢复默认」。。
+保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**（反过来，手改 JSON 后点「重新读取」也能看到——它只是把磁盘上的配置再读一遍，丢弃页面上还没保存的改动，不写盘）。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `pending` 目录）和「恢复默认」。
 
 生效时机：回填 / 自动发送 → 下一轮重启后立刻按新值跑；前摇 / 后摇 / 体面等待 → 下一次调用 `restart_dsh` 时读。面板本身改完不用重启 DSH（客户端会被热重挂），但**新装的第一版仍需重启一次**，让宿主把这一节注册进去。
 ## 日志
@@ -278,6 +282,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.0**：接续记录拆热备/冷备——热备默认 30 分钟（没超时无论回填档都读），超时自动转冷备、默认留 7 天、每天首次运行清过期；冷备只有用户明确说「读取接续文件」时才读（`pending_read({cold:true})`）。文件按会话分（`pending\hot\<会话>.json` / `pending\cold\`），旧的单文件自动迁移；同一工作区的多条记录合并进一个 `AGENTS.md` 标记块。
 - **0.8.8**：回退 0.8.6 的 `output.schema` A/B——把三个工具的 output schema 硬编码成 `object` 会让每次调用都报 `invalid output: "value" must be an object`（`define-tool.js` 现在按调用方声明的 schema 编译）。顺带查清：**output schema 不影响模型侧工具可见性**，宿主只向模型投影 `name / description / parameters / deferLoading`。
 - **0.6.1**：「默认值回填」改名「固定文本回填」，注释不再有歧义；谷时口径改成与 `dsh-bili-scroll` 一致（工作日 09-12、14-18 为峰，其余与周末为谷）；设置页新增「打开接续文件夹」按钮；「重读」改叫「重新读取」并加说明。
 - **0.8.0**：目录收敛到 `$DSH_HOME\restart-dsh\`（`config.json` + `pending\` + `scripts\`，旧的 `$DSH_HOME\dsh-restart.config.json` 首次读取时自动迁移）；余额改为启动时与每 10 分钟自动读取（面板不再手填），低于阈值就不自动发送；设置面板底部只留一个「文件目录」按钮。
