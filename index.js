@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import {
   writePending, readPending, clearPending,
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
-  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold,
+  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy,
 } from './lib/pending.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
@@ -379,8 +379,9 @@ export function apply(ctx) {
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
   try {
-    // 0.9.0：先做冷备维护（每天首次清过期冷备），再把超时热备搬进冷备，
+    // 0.9.0：先把老的单文件记录迁进 hot/，再清过期冷备、把超时热备搬进冷备，
     // 最后按工作区把仍热着的接续分别注入各自的 AGENTS.md（多会话不会互相覆盖）。
+    migrateLegacy();
     const cold = purgeCold();
     if (!cold.skipped && cold.removed > 0) log('冷备清理：删掉 ' + cold.removed + ' 条超期记录');
     const moved = promoteExpired();
