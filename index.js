@@ -41,10 +41,14 @@ function spawnRestart(delaySeconds, reason) {
   // exit code 0、零日志、什么都没干（插件日志里只剩一句 restart.ps1 已退出 code=0）。
   // 改成 detached 的 cmd.exe 代启：cmd 会脱离宿主 job 存活，等 powershell 跑完再退出。
   const safeReason = String(reason).replace(/"/g, "'");
+  // 2026-12-05：带上工作票标记，脚本据此在日志里区分「工具触发」与「手工跑脚本」
+  const ticket = 'restart_dsh@' + new Date().toISOString();
+  log('工作票标记：' + ticket);
   const child = spawn(
     'cmd.exe',
     ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
-     '-DelaySeconds', String(delaySeconds), '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1],
+     '-DelaySeconds', String(delaySeconds), '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
+     '-FromTicket', ticket],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
   child.on('error', (e) => log('spawn 出错：' + (e && e.message ? e.message : e)));

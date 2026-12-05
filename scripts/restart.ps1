@@ -2,7 +2,8 @@
   [int]$DelaySeconds = 10,   # 前摇：先等这么久，让调用方把话说完
   [int]$RelaunchDelay = 20,  # 后摇：进程死掉之后隔这么久再拉起
   [string]$Reason = '',
-  [string]$RelaunchScript = ''
+  [string]$RelaunchScript = '',
+  [string]$FromTicket = ''   # 工作票标记：插件工具传入；手工跑脚本时为空
 )
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
@@ -10,6 +11,12 @@ function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add
 $name = 'DeepSeek Harness'
 
 Say "收到重启请求：前摇 ${DelaySeconds}s / 后摇 ${RelaunchDelay}s，原因='$Reason'"
+if ([string]::IsNullOrWhiteSpace($FromTicket)) {
+    Say '提醒：本次不是工作票（restart_dsh 工具）触发的，是直接跑的脚本 —— 调用方必须先确认回复已完整输出'
+} else {
+    Say "工作票标记：$FromTicket"
+}
+
 if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; return }
 
 # 前摇：调用方可能还在流式输出，等够再动手
