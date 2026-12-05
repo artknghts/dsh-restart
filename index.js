@@ -94,7 +94,7 @@ export function apply(ctx) {
       reason: { type: 'string', description: '为什么重启，写进日志' },
       cwd: { type: 'string', description: '把接续写进哪个工作区的 AGENTS.md，默认当前工作目录' },
     },
-    output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
+    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
     execute: async (args = {}) => {
       const signed = {
         dataSaved: args.dataSaved === true,
@@ -135,7 +135,7 @@ export function apply(ctx) {
     name: 'pending_read',
     description: '读上一次重启留下的接续记录。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
     parameters: { clear: { type: 'boolean', description: '读完后是否清除，默认 false' } },
-    output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
+    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
     execute: async (args = {}) => {
       const rec = readPending();
       const body = describe(rec);
@@ -153,7 +153,7 @@ export function apply(ctx) {
     name: 'pending_clear',
     description: '撤销尚未触发的重启武装，并清掉接续记录与 AGENTS.md 里那段标记块。',
     parameters: {},
-    output: { schema: {}, render: (r) => ({ type: 'text', text: String(r && r.text ? r.text : '') }) },
+    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
     execute: async () => {
       const wasArmed = armed !== null;
       armed = null;
