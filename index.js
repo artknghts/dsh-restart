@@ -11,6 +11,8 @@ import {
   listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy,
 } from './lib/pending.mjs';
 import { usageReport } from './lib/usage.mjs';
+import { budgetReport } from './lib/budget.mjs';
+import { loadPriceBook } from './lib/pricing.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -236,6 +238,14 @@ function registerPendingRoute(ctx) {
       lowBalanceStopYuan: cfg.lowBalanceStopYuan,
       loopGuardLevel: cfg.loopGuardLevel,
       costPerRoundYuan: cfg.costPerRoundYuan,
+      pricingMode: cfg.pricingMode,
+      coldWakePhrases: cfg.coldWakePhrases,
+      peakInputPerM: cfg.peakInputPerM,
+      peakCacheReadPerM: cfg.peakCacheReadPerM,
+      peakOutputPerM: cfg.peakOutputPerM,
+      offPeakInputPerM: cfg.offPeakInputPerM,
+      offPeakCacheReadPerM: cfg.offPeakCacheReadPerM,
+      offPeakOutputPerM: cfg.offPeakOutputPerM,
       hasPending: !!rec,
       pendingId: rec ? rec.id : null,
       restartArmed: armed !== null,
@@ -271,6 +281,20 @@ function registerPendingRoute(ctx) {
         return send(200, { ok: true });
       });
       return;
+    }
+    // 0.10.0：冷备唤醒用 —— ?cold=1 把还留着的冷备列出来（只读，不消费）
+    let q = {};
+    try { q = Object.fromEntries(new URL(String(req.url || ''), 'http://127.0.0.1').searchParams); } catch {}
+    if (q.cold === '1' || q.cold === 'true') {
+      let cold = [];
+      try {
+        cold = listCold().map((r) => ({
+          id: r.id, pending: r.pending, reason: r.reason, cwd: r.cwd,
+          createdAt: r.createdAt, sessionId: r.sessionId || '',
+          ageMs: Date.now() - Number(r.createdAt || 0),
+        }));
+      } catch {}
+      return send(200, { ok: true, cold, coldKeepDays: readConfig().coldKeepDays });
     }
     send(200, snapshot());
   };
@@ -465,7 +489,7 @@ function registerScriptConfigRoute(ctx) {
 function registerUsageRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/usage';
   let cache = { at: 0, key: '', data: null };
-  const handler = (req, res) => {
+  const handler = async (req, res) => {
     const send = (code, obj) => {
       try {
         res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -481,13 +505,30 @@ function registerUsageRoute(ctx) {
       sessionId = u.searchParams.get('session') || '';
     } catch {}
     const cfg = readConfig();
-    const key = sessionId + '|' + cfg.usageRounds + '|' + cfg.priceInputPerM + '|' + cfg.priceCacheReadPerM + '|' + cfg.priceOutputPerM;
+    const key = sessionId + '|' + cfg.usageRounds + '|' + cfg.pricingMode + '|'
+      + [cfg.peakInputPerM, cfg.peakCacheReadPerM, cfg.peakOutputPerM, cfg.offPeakInputPerM, cfg.offPeakCacheReadPerM, cfg.offPeakOutputPerM].join(',');
     const now = Date.now();
     if (cache.data && cache.key === key && now - cache.at < 30000) return send(200, cache.data);
+    // 0.10.0：官方价表（本地缓存 6 小时）；认不出当前模型时强制拉一次文档，拉到就用文档里的价
+    let book = null;
+    let pb = null;
+    try { pb = await loadPriceBook(); } catch (e) { pb = { ok: false, why: (e && e.message) || String(e) }; }
+    if (pb && pb.ok) book = pb.book;
     let r;
-    try { r = usageReport(cfg, sessionId); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+    try { r = usageReport(cfg, sessionId, book); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+    if (r && r.ok && r.priceSource === 'unknown' && cfg.pricingMode !== 'manual') {
+      try { pb = await loadPriceBook({ force: true }); } catch (e) { pb = { ok: false, why: (e && e.message) || String(e) }; }
+      if (pb && pb.ok) {
+        book = pb.book;
+        try { r = usageReport(cfg, sessionId, book); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+        if (r && r.priceSource === 'official') log('未知模型 ' + (r.model || '') + ' 已从官方文档取价并写入缓存（' + Object.keys(book).join(', ') + '）');
+        else log('未知模型 ' + (r && r.model ? r.model : '') + '：文档里也没有，先按 0.5 元/轮兜底');
+      } else {
+        log('未知模型取价失败：' + ((pb && pb.why) || '未知原因'));
+      }
+    }
     cache = { at: now, key, data: r };
-    log('用量估算：ok=' + r.ok + (r.ok ? '，轮数=' + (r.avg ? r.avg.rounds : 0) + '，平均 ' + (r.avgYuan || 0) + ' 元/轮' : '，' + (r.why || '')));
+    log('用量估算：ok=' + r.ok + (r.ok ? '，模型=' + (r.model || '?') + '，价源=' + r.priceSource + '，轮数=' + (r.avg ? r.avg.rounds : 0) + '，平均 ' + (r.avgYuan || 0) + ' 元/轮' : '，' + (r.why || '')));
     return send(r.ok ? 200 : 500, r);
   };
   const attempt = (n) => {
@@ -505,6 +546,54 @@ function registerUsageRoute(ctx) {
     } catch (e) { log('取 webServer 出错（usage）：' + (e && e.message ? e.message : e)); }
     if (n < 20) setTimeout(() => attempt(n + 1), 1500);
     else log('用量估算接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
+// 0.10.0：会话级开销。窗口从用户最后一次亲手输入开始，按当前模型峰谷价把窗口内的轮次折成元。
+function registerBudgetRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/budget';
+  let cache = { at: 0, key: '', data: null };
+  const handler = async (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
+    let sessionId = '';
+    try { sessionId = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams.get('session') || ''; } catch {}
+    const cfg = readConfig();
+    const key = sessionId + '|' + cfg.budgetYuan + '|' + cfg.pricingMode + '|'
+      + [cfg.peakInputPerM, cfg.peakCacheReadPerM, cfg.peakOutputPerM, cfg.offPeakInputPerM, cfg.offPeakCacheReadPerM, cfg.offPeakOutputPerM].join(',');
+    const now = Date.now();
+    if (cache.data && cache.key === key && now - cache.at < 15000) return send(200, cache.data);
+    let book = null;
+    try { const pb = await loadPriceBook(); if (pb && pb.ok) book = pb.book; } catch {}
+    let r;
+    try { r = budgetReport(cfg, sessionId, { book }); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+    cache = { at: now, key, data: r };
+    log('会话开销：ok=' + r.ok + (r.ok ? '，窗口内 ' + r.rounds + ' 轮，' + r.spentYuan + ' / ' + r.limitYuan + ' 元' : '，' + (r.why || '')));
+    return send(r.ok ? 200 : 500, r);
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册会话开销接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册会话开销接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（budget）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('会话开销接口放弃注册：webServer 一直不可用');
   };
   attempt(0);
 }
@@ -709,6 +798,7 @@ export function apply(ctx) {
   registerScriptRoute(ctx);
   registerScriptConfigRoute(ctx);
   registerUsageRoute(ctx);
+  registerBudgetRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
