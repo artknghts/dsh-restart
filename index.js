@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import {
   writePending, readPending, clearPending,
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
-  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy, ensureDirs,
+  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy, ensureDirs, pendingRoot,
 } from './lib/pending.mjs';
 import { usageReport, pendingCosts, newestSessionLog } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
@@ -811,8 +811,8 @@ function registerOpenDirRoute(ctx) {
     if (method !== 'POST') return send(405, { error: 'method not allowed' });
     try {
       const cfg = readConfig();
-      try { mkdirSync(restartRoot(), { recursive: true }); } catch {}
-      const dir = restartRoot();
+      let dir = '';
+      try { ensureDirs(); dir = pendingRoot(); mkdirSync(dir, { recursive: true }); } catch { dir = restartRoot(); }
       spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
       log('打开接续目录：' + dir);
       return send(200, { ok: true, dir });

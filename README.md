@@ -2,6 +2,8 @@
 
 让 DSH 自己重启自己。命令行工具卡死、插件刚装好需要重新加载的时候，不必再手动关窗口。
 
+Let DSH restart itself. When a command gets stuck or a freshly installed plugin needs a reload, there is no need to close the window by hand.
+
 给 DSH 注册一个工具 `restart_dsh`。调用它之后：
 
 1. **调用只做“武装”**，真正的动作要等本回合结束（`agent/turn-stopping`）才开始——所以这一轮的回复能完整发出来，不会半路被掐；
@@ -209,7 +211,7 @@ restart_dsh({
 
 实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（`conversation.input.for(actx).setDraft`）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 `full` 会整框重写。
 
-## 设置面板（0.10.12）
+## 设置面板（0.10.13）
 
 DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手改 JSON：
 
@@ -330,6 +332,11 @@ turn-stopping 到达；armed=yes
 ## 许可
 
 MIT
+
+### 0.10.13
+
+- 「打开接续文件夹」现在打开的是**实际配置的接续目录**（自定义接续存放路径后也指对地方），不再固定指向 `restart-dsh\` 根目录；目录不存在时会先建好 hot/cold。
+- README 开头补了一行英文翻译。
 
 ### 0.10.12
 
