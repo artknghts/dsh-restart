@@ -11,7 +11,7 @@ import {
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
   listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy, ensureDirs,
 } from './lib/pending.mjs';
-import { usageReport, pendingCosts } from './lib/usage.mjs';
+import { usageReport, pendingCosts, newestSessionLog } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
 import { loadPriceBook } from './lib/pricing.mjs';
 import { finalOutputAfter } from './lib/final-output.mjs';
@@ -1094,8 +1094,17 @@ export function apply(ctx) {
       const fallbackTick = () => {
         if (!armed) return;
         const a = armed;
-        if (!a.logPath) a.logPath = findSessionLog(a.sessionId);
-        const done = finalOutputAfter(a.logPath, a.at);
+                // 武装时记下的会话日志可能已经不再写入（前端另开了一个会话），
+                // 这时改用最近在写的会话日志核对，否则永远等不到 turn/end。
+                let useLog = a.logPath || findSessionLog(a.sessionId);
+                try {
+                  if (!useLog || statSync(useLog).mtimeMs < a.at - 60000) {
+                    const fresh = newestSessionLog();
+                    if (fresh) useLog = fresh;
+                  }
+                } catch (e) { try { const fresh = newestSessionLog(); if (fresh) useLog = fresh; } catch (e2) {} }
+                a.logPath = useLog;
+                const done = finalOutputAfter(a.logPath, a.at);
         if (done) {
           armed = null;
           log('兜底核对通过：本回合最终输出已落盘（' + (a.logPath ? a.logPath : '日志不可读') + '），按兜底触发。');
