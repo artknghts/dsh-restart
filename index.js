@@ -95,6 +95,8 @@ function registerPendingRoute(ctx) {
       restoreDraft: cfg.restoreDraft,
       autoSubmit: cfg.autoSubmit,
       autoSubmitValleyOnly: cfg.autoSubmitValleyOnly,
+  noonValley: cfg.noonValley,
+  nightValley: cfg.nightValley,
       restoreDefaultText: cfg.restoreDefaultText,
       pendingTtlHours: cfg.pendingTtlHours,
       budgetYuan: cfg.budgetYuan,
@@ -245,11 +247,79 @@ function registerOpenDirRoute(ctx) {
   };
   attempt(0);
 }
+function serviceOf(ctx, name) {
+  try { if (ctx && typeof ctx.get === 'function') { const s = ctx.get(name); if (s) return s; } } catch (e) {}
+  return undefined;
+}
+
+// 0.7.0：余额来源照 dsh-theme-endfield 的两条路线——先用 API key 打官方接口，拿不到 key 才落到账号服务。
+async function fetchApiKeyBalance(ctx) {
+  const credentials = serviceOf(ctx, 'credentials');
+  if (!credentials || typeof credentials.resolve !== 'function') return null;
+  let cred = null;
+  try { cred = await credentials.resolve('DEEPSEEK_API_KEY'); } catch (e) { return null; }
+  if (!cred || !cred.value) return null;
+  try {
+    const res = await fetch('https://api.deepseek.com/user/balance', { headers: { Authorization: 'Bearer ' + cred.value }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return { ok: false, why: 'HTTP ' + res.status, via: 'api-key' };
+    const data = await res.json();
+    const infos = Array.isArray(data && data.balance_infos) ? data.balance_infos : [];
+    const cny = infos.filter((w) => String(w.currency || '').toUpperCase() === 'CNY')[0] || infos[0];
+    if (!cny) return { ok: false, why: 'balance_infos 里没有人民币钱包', via: 'api-key' };
+    return { ok: true, currency: cny.currency, balance: Number(cny.total_balance), topped: Number(cny.topped_up_balance), granted: Number(cny.granted_balance), via: 'api-key' };
+  } catch (e) { return { ok: false, why: String(e && e.message ? e.message : e), via: 'api-key' }; }
+}
+
+async function fetchAccountBalance(ctx) {
+  const account = serviceOf(ctx, 'deepseekAccount');
+  if (!account || typeof account.getBalance !== 'function') return { ok: false, why: '账号服务不在（没装 deepseek 账号插件）', via: 'account' };
+  try {
+    const r = await account.getBalance({ version: '0.2.0-rc.2', locale: 'zh-CN', timezoneOffsetSeconds: -(new Date()).getTimezoneOffset() * 60 });
+    if (!r || r.status !== 'ready') return { ok: false, why: r && r.status ? String(r.status) : 'null', via: 'account' };
+    const wallets = Array.isArray(r.value) ? r.value : [];
+    const cny = wallets.filter((w) => String(w.currency || '').toUpperCase() === 'CNY')[0] || wallets[0];
+    if (!cny) return { ok: false, why: '没有钱包数据', via: 'account' };
+    return { ok: true, currency: cny.currency, balance: Number(cny.balance || cny.total_balance), via: 'account' };
+  } catch (e) { return { ok: false, why: String(e && e.message ? e.message : e), via: 'account' }; }
+}
+
+function registerBalanceRoute(ctx) {
+  const attempt = (n) => {
+    let ws;
+    try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
+    if (ws && typeof ws.register === 'function') {
+      const route = {
+        kind: 'exact',
+        path: '/dsh-restart/balance',
+        handler: async (req, res) => {
+          const send = (code, payload) => {
+            res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            res.end(JSON.stringify(payload));
+          };
+          let out = null;
+          try { out = await fetchApiKeyBalance(ctx); } catch (e) { out = { ok: false, why: String(e && e.message ? e.message : e) }; }
+          if (out === null) { out = await fetchAccountBalance(ctx); }
+          log('读余额：' + JSON.stringify(out));
+          return send(200, out);
+        },
+      };
+      try {
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+        log('已注册余额接口 /dsh-restart/balance');
+        return;
+      } catch (e) { log('余额接口注册失败：' + (e && e.message ? e.message : e)); }
+    }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('余额接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 export function apply(ctx) {
   // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
   registerPendingRoute(ctx);
   registerConfigRoute(ctx);
   registerOpenDirRoute(ctx);
+  registerBalanceRoute(ctx);
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';

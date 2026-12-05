@@ -81,6 +81,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   "restoreDefaultText": "已重启",
   "autoSubmit": "off",
   "autoSubmitValleyOnly": "off",
+  "noonValley": "on",
+  "nightValley": "on",
   "budgetYuan": 20,
   "costPerRoundYuan": 0.5,
   "balanceYuan": 20,
@@ -101,9 +103,11 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `pendingTtlHours` | 6 | 接续记录多久算过期（过期不再回填） |
 | `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动执行：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
+| `noonValley` | `on` | 中午谷时（12:00-14:00）是否算谷时。**0.7.0 起** |
+| `nightValley` | `on` | 夜间谷时（18:00-09:00）是否算谷时。**0.7.0 起** |
 | `budgetYuan` | 0 | 自动发送累计估算上限（元）：0 = 不限，超了记 `BUDGET_STOP` 不再发送。**0.5.0 起** |
 | `costPerRoundYuan` | 0.5 | 每轮估算值，用于上面那个累计，不是真账单 |
-| `balanceYuan` | 0 | 你手填的当前余额（元）；宿主不给插件余额数据，只能手填。**0.6.0 起** |
+| `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
 | `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 <= 阈值就停自动发送，0 = 关。**0.6.0 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
@@ -275,6 +279,7 @@ turn-stopping 到达；armed=yes
 ## 版本要点
 
 - **0.6.1**：「默认值回填」改名「固定文本回填」，注释不再有歧义；谷时口径改成与 `dsh-bili-scroll` 一致（工作日 09-12、14-18 为峰，其余与周末为谷）；设置页新增「打开接续文件夹」按钮；「重读」改叫「重新读取」并加说明。
+- **0.7.0**：谷时拆成「中午谷时」和「夜间谷时」两个开关（与 `dsh-bili-scroll` 一致）；面板上余额可以直接点「读取」从 DeepSeek 官方接口取（API key 优先、账号服务兜底），读不到还可以手填；面板底部那行路径改成按钮，一点就打开配置文件所在目录；`restoreDraft` 的注释按你的要求只留一句「不回填也会读取未超时的接续文件」。
 - **0.6.0**：默认档位更顺手（`restoreDraft` 默认 `light`）；「接续文件回填强度」四档（不回填 / 默认值回填 / 轻量回填 / 全量回填）；新增「默认回填文字」「仅谷时自动执行」「当前余额 + 低余额停止」「恢复默认设置」按钮；`POST /dsh-restart/config` 支持 `{ "reset": true }`。
 - **0.5.0**：设置页多出「自动重启」一节（前摇/后摇/体面等待/接续过期/回填强度/自动发送/总开销上限/每轮估算/接续路径/点星），配置读写接口 `GET`·`POST /dsh-restart/config`。
 - **0.4.1**：回填之后可以自动敲回车（`autoSubmit`，默认关），带防循环闸：30 分钟内最多自动发 2 次、12 小时内同样内容不重发。
