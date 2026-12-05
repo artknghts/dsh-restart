@@ -39,7 +39,7 @@ function log(m) {
 function spawnRestart(delaySeconds, reason) {
   const cfg = readConfig();
   if (!Number.isFinite(delaySeconds) || delaySeconds < 0) delaySeconds = cfg.preDelaySec;
-  log('配置生效：' + cfg.configPath + '（存在=' + cfg.configExists + '，前摇=' + cfg.preDelaySec + 's，后摇=' + cfg.relaunchDelaySec + 's，体面等待=' + cfg.gracefulWaitSec + 's，restoreDraft=' + cfg.restoreDraft + '）');
+  log('配置生效：' + cfg.configPath + '（存在=' + cfg.configExists + '，前摇=' + cfg.preDelaySec + 's，后摇=' + cfg.relaunchDelaySec + 's，体面等待=' + cfg.gracefulWaitSec + 's，restoreDraft=' + cfg.restoreDraft + '，autoSubmit=' + cfg.autoSubmit + '）');
   log('正要 spawn restart.ps1：延迟 ' + delaySeconds + 's，原因=' + JSON.stringify(reason) + '，脚本=' + RESTART_PS1);
   // 2026-12-05 踩坑：detached + powershell.exe 在本机直接起不来——PS 5.1 在 DETACHED_PROCESS 下秒退，
   // exit code 0、零日志、什么都没干（插件日志里只剩一句 restart.ps1 已退出 code=0）。
@@ -93,6 +93,7 @@ function registerPendingRoute(ctx) {
     return {
       pluginVersion: pluginVersion(),
       restoreDraft: cfg.restoreDraft,
+      autoSubmit: cfg.autoSubmit,
       pendingTtlHours: cfg.pendingTtlHours,
       hasPending: !!rec,
       pending: rec ? String(rec.pending || '') : '',

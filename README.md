@@ -78,6 +78,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   "relaunchDelaySec": 20,
   "gracefulWaitSec": 5,
   "restoreDraft": "off",
+  "autoSubmit": "off",
   "pendingTtlHours": 6,
   "exePath": "D:\\deepseek H\\DeepSeek Harness.exe",
   "pendingPath": ""
@@ -90,7 +91,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `relaunchDelaySec` | 20 | 后摇：进程死透之后隔多久拉起 |
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
 | `restoreDraft` | `off` | 重启后把接续写回输入框：`off` / `light`（框里已有字就跳过）/ `full`（覆盖整框）。**0.4.0 起生效** |
-| `pendingTtlHours` | 6 | 接续记录多久算过期 |
+| `pendingTtlHours` | 6 |
+| `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 | 接续记录多久算过期 |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪；空 = `$DSH_HOME\restart-pending.json`，相对路径按 `$DSH_HOME` 解析 |
 
@@ -245,6 +247,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.4.1**：回填之后可以自动敲回车（`autoSubmit`，默认关），带防循环闸：30 分钟内最多自动发 2 次、12 小时内同样内容不重发。
 - **0.4.0**：客户端半真正干活了——重启后把接续写回输入框（`restoreDraft` = off / light / full），写完自动清记录；node 半开了同源只读接口 `GET /dsh-restart/pending`，跨站 origin 一律 403。
 - **0.3.13**：客户端半探针实跑通过（重启后 20 秒在 leveldb 里留下 `DSHRESTART_PROBE_OK`），证明插件能被界面侧加载。
 - **0.3.12**：加入 「客户端半」探针（lib/client.js，dsh.client = { platform: 'web' }）。它只在渲染进程控制台打一行 [dsh-restart][client] 客户端半已加载，用来验证插件能被界面侧加载——这是 0.4.0「重启后把接续写回输入框」的地基。
