@@ -41,5 +41,13 @@
         "@deepseek-ai/dsh-client-ui-settings-plugins"
       ]
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/artknghts/dsh-restart.git"
+  },
+  "homepage": "https://github.com/artknghts/dsh-restart#readme",
+  "bugs": {
+    "url": "https://github.com/artknghts/dsh-restart/issues"
   }
 }
