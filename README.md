@@ -50,6 +50,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 
 仓库里的 `scripts/` 就是完整实现，可以直接拿来用。适合两种人：不想装插件、只想在终端敲一条；以及**老会话**——插件版改完代码得新开会话才认，脚本版不依赖工具表。
 
+装了插件的话，设置页有「生成/更新脚本版」按钮，会把脚本同步到 `$DSH_HOME\restart-dsh\scripts\`（插件每次启动也会自动同步一遍，升级后脚本版跟着升级）。
+
 ```powershell
 # 只重启
 .\scripts\restart-dsh.ps1 -Reason "装了新插件要重载"
@@ -61,12 +63,28 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 .\scripts\restart-dsh.ps1 -Reason "立刻" -PreDelay 0 -PostDelay 25
 ```
 
+接续记录也能单独读写（和插件版同一套目录、同一份配置，两边互相看得见）：
+
+```powershell
+.\scripts\restart-dsh.ps1 -List            # 列热备 + 冷备
+.\scripts\restart-dsh.ps1 -Read            # 读热备（超时的已自动转冷备）
+.\scripts\restart-dsh.ps1 -Read -Cold      # 读冷备（用户明确要求时才用）
+.\scripts\restart-dsh.ps1 -Read -Clear     # 读出来并清掉，顺带清工作区 AGENTS.md 标记块
+.\scripts\restart-dsh.ps1 -Clear -All      # 清全部热备（只清当前工作区就去掉 -All）
+.\scripts\restart-dsh.ps1 -Clear -ColdOnly # 清全部冷备
+.\scripts\restart-dsh.ps1 -WriteOnly -Pending "..."   # 只写接续，不重启
+```
+
 双击或批处理就用 `scripts\restart-dsh.cmd`，参数一样。
 
 ⚠️ **设置面板只对插件版有效。** 脚本版没有面板，节奏、路径、接续时长只能手改配置文件（下一节）或在命令行传参。另外两点差异：
 
-- 脚本版不会把接续写进工作区 `AGENTS.md`（那是插件版的行为），新会话要自己 `pending_read` 或直接看 `pending\hot\` 下的文件；
+- 脚本版写接续时**会**注入工作区 `AGENTS.md`（0.9.5 起，规则与插件版相同：热备注入，转冷备时删块），但不会替新会话做回填；
 - 脚本版日志里会多一行「提醒：本次不是工作票」，因为手工跑没人替你签「回复已发完」。
+
+⚠️ **`scripts/*.ps1` 必须保存成 UTF-8 带 BOM**。Windows PowerShell 5.1 按本机代码页读没有 BOM 的脚本，中文注释会被读成乱码，严重时直接语法错误跑不起来。改脚本的编辑器如果会去掉 BOM，记得改回来（`.cmd` 保持纯 ASCII，不要加 BOM）。
+
+⚠️ 直接跑 `.ps1` 时如果提示「not digitally signed」，是系统的执行策略挡的：用 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\restart-dsh.ps1 -List`，或者双击 `restart-dsh.cmd`（它已经带了这个参数）。
 
 ## 配置文件
 
@@ -232,6 +250,7 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 - **自动发送**——回填后自动敲回车；默认关
 - **总开销上限 / 每轮估算**（元）——自动发送累计估算到这个数就停；`0` = 不限。**这是估算，不是账单**：宿主不告诉插件这一轮花了多少钱，所以用「自动提交次数 × 每轮估算」近似，成本高的话把每轮估算调大一点
 - **接续存放路径**——留空就是默认的 `$DSH_HOME\restart-dsh\pending`（里面 `hot\` 热备、`cold\` 冷备）
+- **脚本版**——「生成/更新脚本版」把插件自带的脚本复制到 `$DSH_HOME\restart-dsh\scripts\`，不装 DSH 也能用；它和面板读写同一份配置、同一个接续目录
 - **版本 + 检查更新**——显示当前版本，点一下读 GitHub 最新 release 对比：有新版会给出下载地址，本机比发布版新也会直说。**只查不下载**，装还是你自己动手
 - **★ 去 GitHub 点星**——跳到仓库
 
@@ -285,6 +304,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.5**：脚本版补齐到和插件版同一套语义。新增 `scripts\dsh-restart-pending.ps1`（PowerShell 写的热备/冷备、按会话/工作区分文件、AGENTS.md 标记块），`restart-dsh.ps1` 支持 `-List / -Read / -Read -Cold / -Clear / -Clear -All / -Clear -ColdOnly / -WriteOnly`，和插件版共用 `config.json` 与 `pending\`。插件启动时把自带脚本同步到 `$DSH_HOME\restart-dsh\scripts\`，设置页加了「生成/更新脚本版」按钮。顺带修了 `dsh-restart-config.ps1` 两个老问题：`pendingTtlHours` 用 `[int]` 读会把 0.5 变 0、默认值还是 6。所有 `.ps1` 统一 UTF-8 带 BOM——没 BOM 时 PowerShell 5.1 把中文读成乱码，测试脚本当场语法错误。
 - **0.9.4**：修「热备时长」显示 6 小时——两个原因。① 0.9.0 换成热备/冷备后默认值改成 0.5 小时，但老 `config.json` 里还存着 0.8 时代的 `pendingTtlHours: 6`，读配置时旧值盖过了新默认；现在读到「没有 `coldKeepDays` 字段的配置」就当成老配置，自动把 6 迁成 0.5。② 读配置/存配置对 `pendingTtlHours` 用了 `Math.floor`，0.5 会被抹成 0——热备刚写就过期。现在这个字段按两位小数保留，面板输入框也允许 0.1 步进，说明里写了「0.5 = 30 分钟」。
 - **0.9.3**：兜底保留，但改成「先核对输出」——20 秒后读会话日志（`$DSH_HOME\sessions\<工作区>\<会话>\session*.jsonl.zstd`，按 zstd 帧扫尾部 512KB），只有看到 `time > 武装时刻` 的 `turn/end` 或「只有 text、没有 tool-call」的收尾 assistant 消息，才认为 `outputDone` 成立并动手；没落盘每 5 秒再看，10 分钟等不到只撤武装。工作票的 `outputDone` 从此有机器证据，不再只靠自觉。
 - **0.9.2**：删掉「20 秒定时兜底」——它从调用工具那一刻起算，长回合会在回复还没生成完时把进程掐掉（2026-12-05 21:31 真发生了，日志里是「20 秒定时兜底（钩子没到）」）。现在只认 `agent/turn-stopping`；钩子 5 分钟不来就撤武装、只写日志，不关进程。另修工作区取错：之前只读 `header.meta.cwd`，拿到的是 `D:\.dsh\profiles\desktop`（启动目录），接续记录被写进 profile 的 `AGENTS.md`，工作区里看不见；现在按 `session.cwd → header.cwd → header.meta.cwd → exec.cwd` 依次取，并拒绝 profiles 目录，取到哪个字段会写进日志。

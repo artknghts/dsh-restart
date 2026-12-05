@@ -1,7 +1,7 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
 import { readConfig, saveConfig, DEFAULTS, resolvePendingPath, restartRoot } from './lib/config.mjs';
-import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync } from 'node:fs';
+import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync, copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -338,6 +338,61 @@ function registerConfigRoute(ctx) {
   };
   attempt(0);
 }
+// 生成脚本版：把插件自带的 scripts/* 同步到 $DSH_HOME\restart-dsh\scripts\。
+// 脚本版和插件版读同一份 config.json、用同一个 pending 目录，所以两边记录互相看得见。
+// 每次 apply 都同步一次（插件升级后脚本版跟着升级）；面板按钮会强制再写一遍。
+function syncScripts() {
+  const src = join(here, 'scripts');
+  const dst = join(restartRoot(), 'scripts');
+  try { mkdirSync(dst, { recursive: true }); } catch {}
+  const copied = [];
+  let names = [];
+  try { names = readdirSync(src); } catch { return { ok: false, dir: dst, copied, why: '插件包里没有 scripts 目录' }; }
+  for (const name of names) {
+    const from = join(src, name);
+    try {
+      if (!statSync(from).isFile()) continue;
+      copyFileSync(from, join(dst, name));
+      copied.push(name);
+    } catch (e) { log('同步脚本版失败 ' + name + '：' + (e && e.message ? e.message : e)); }
+  }
+  return { ok: true, dir: dst, copied };
+}
+
+function registerScriptRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/gen-script';
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    const method = String((req && req.method) || 'GET').toUpperCase();
+    if (method !== 'POST') return send(405, { error: 'method not allowed' });
+    const r = syncScripts();
+    if (!r.ok) return send(500, r);
+    log('生成脚本版：' + r.dir + '（' + r.copied.length + ' 个文件）');
+    return send(200, { ok: true, dir: r.dir, files: r.copied });
+  };
+  const attempt = (n) => {
+    let ws;
+    try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
+    if (ws && typeof ws.register === 'function') {
+      const route = { kind: 'exact', path: ROUTE_PATH, handler };
+      try {
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+        log('已注册生成脚本版接口 ' + ROUTE_PATH);
+        return;
+      } catch (e) { log('生成脚本版接口注册失败：' + (e && e.message ? e.message : e)); return; }
+    }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('生成脚本版接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 function registerOpenDirRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/open-pending-dir';
   const handler = (req, res) => {
@@ -535,7 +590,12 @@ export function apply(ctx) {
   registerOpenDirRoute(ctx);
   registerBalanceRoute(ctx);
   registerUpdateRoute(ctx);
-  try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); mkdirSync(join(restartRoot(), 'scripts'), { recursive: true }); } catch {}
+  registerScriptRoute(ctx);
+  try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
+  try {
+    const s = syncScripts();
+    if (s.ok) log('已同步脚本版：' + s.dir + '（' + s.copied.length + ' 个文件）');
+  } catch (e) { log('同步脚本版失败：' + (e && e.message ? e.message : e)); }
   [2000, 8000, 20000, 60000].forEach((ms) => setTimeout(() => { if (!liveBalance || !liveBalance.ok) refreshLiveBalance(ctx); }, ms));
   if (liveTimer) clearInterval(liveTimer);
   liveTimer = setInterval(() => { refreshLiveBalance(ctx); }, 600000);

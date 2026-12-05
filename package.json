@@ -1,6 +1,6 @@
 {
   "name": "dsh-restart",
-  "version": "0.9.4",
+  "version": "0.9.5",
   "description": "让 DSH 自己重启自己，并把\"重启前没说完的话\"带到重启后：注册 restart_dsh / pending_read / pending_clear 三个工具，命令行卡死或刚装好插件时不必手动关窗口。",
   "type": "module",
   "main": "./index.js",
