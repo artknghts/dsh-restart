@@ -1,4 +1,4 @@
-// 配置读写的回归测试：小数热备时长不被取整、老配置自动迁移
+// 配置读写的回归测试：热备时长按分钟、老的小时制配置自动迁移、天数仍取整
 import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -15,29 +15,35 @@ function ok(name, cond, extra) {
 
 mkdirSync(restartRoot(), { recursive: true });
 
-// 1) 老配置：没有 coldKeepDays，pendingTtlHours=6（0.8 时代的老语义）
+// 1) 0.8 老配置：没有 coldKeepDays，pendingTtlHours=6（「过期就不回填」的老语义）
 writeFileSync(configPath(), JSON.stringify({ pendingTtlHours: 6, restoreDraft: 'light' }), 'utf8');
 let c = readConfig();
-ok('老配置的 6 小时热窗被迁到 0.5', c.pendingTtlHours === 0.5, String(c.pendingTtlHours));
+ok('老配置 6 小时 → 30 分钟', c.pendingTtlMinutes === 30, String(c.pendingTtlMinutes));
 ok('冷备默认 7 天', c.coldKeepDays === 7, String(c.coldKeepDays));
 
-// 2) 新配置里写 0.5，读回来还是 0.5（不能被 Math.floor 抹成 0）
+// 2) 0.9.0–0.9.5 配置：小时制 0.5 + coldKeepDays → 迁成 30 分钟
 writeFileSync(configPath(), JSON.stringify({ pendingTtlHours: 0.5, coldKeepDays: 7 }), 'utf8');
 c = readConfig();
-ok('0.5 小时原样读回', c.pendingTtlHours === 0.5, String(c.pendingTtlHours));
+ok('0.5 小时 → 30 分钟', c.pendingTtlMinutes === 30, String(c.pendingTtlMinutes));
 
-// 3) saveConfig(0.5) 落盘后仍是 0.5
-let r = saveConfig({ pendingTtlHours: 0.5 });
-ok('save 0.5 成功', r.ok === true);
-const disk = JSON.parse(readFileSync(configPath(), 'utf8'));
-ok('落盘的 0.5 没变成 0', disk.pendingTtlHours === 0.5, String(disk.pendingTtlHours));
-
-// 4) 0.75 也保住
-r = saveConfig({ pendingTtlHours: 0.75 });
+// 3) 新配置：直接写分钟，原样读回
+writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7 }), 'utf8');
 c = readConfig();
-ok('0.75 保留两位小数', c.pendingTtlHours === 0.75, String(c.pendingTtlHours));
+ok('30 分钟原样读回', c.pendingTtlMinutes === 30, String(c.pendingTtlMinutes));
 
-// 5) 整数天数照旧取整
+// 4) saveConfig(45) 落盘后是 45，且不再写小时制字段
+let r = saveConfig({ pendingTtlMinutes: 45 });
+ok('save 45 成功', r.ok === true);
+const disk = JSON.parse(readFileSync(configPath(), 'utf8'));
+ok('落盘 45 分钟', disk.pendingTtlMinutes === 45, String(disk.pendingTtlMinutes));
+ok('旧字段 pendingTtlHours 不再落盘', !Object.prototype.hasOwnProperty.call(disk, 'pendingTtlHours'));
+
+// 5) 小数分钟也保住
+r = saveConfig({ pendingTtlMinutes: 12.5 });
+c = readConfig();
+ok('12.5 分钟保留两位小数', c.pendingTtlMinutes === 12.5, String(c.pendingTtlMinutes));
+
+// 6) 整数天数照旧取整
 r = saveConfig({ coldKeepDays: 3.9 });
 c = readConfig();
 ok('冷备天数向下取整', c.coldKeepDays === 3, String(c.coldKeepDays));

@@ -28,10 +28,11 @@ function Get-DshHotDir($cfg) { return (Join-Path (Get-DshPendingRoot $cfg) 'hot'
 function Get-DshColdDir($cfg) { return (Join-Path (Get-DshPendingRoot $cfg) 'cold') }
 
 function Get-DshHotMs($cfg) {
-  $h = 0.0
-  if ($null -ne $cfg.pendingTtlHours) { $h = [double]$cfg.pendingTtlHours }
-  if ($h -le 0) { $h = 0.5 }
-  return [long]($h * 3600 * 1000)
+  # 单位是分钟（0.9.6 起；配置层会把旧的 pendingTtlHours 迁过来）
+  $m = 0.0
+  if ($null -ne $cfg.pendingTtlMinutes) { $m = [double]$cfg.pendingTtlMinutes }
+  if ($m -le 0) { $m = 30 }
+  return [long]($m * 60 * 1000)
 }
 
 function Get-DshColdMs($cfg) {

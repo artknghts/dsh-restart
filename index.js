@@ -226,7 +226,7 @@ function registerPendingRoute(ctx) {
   noonValley: cfg.noonValley,
   nightValley: cfg.nightValley,
       restoreDefaultText: cfg.restoreDefaultText,
-      pendingTtlHours: cfg.pendingTtlHours,
+      pendingTtlMinutes: cfg.pendingTtlMinutes,
       coldKeepDays: cfg.coldKeepDays,
       coldCount: (() => { try { return listCold().length; } catch { return 0; } })(),
       budgetYuan: cfg.budgetYuan,

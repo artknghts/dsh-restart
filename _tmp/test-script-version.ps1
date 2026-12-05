@@ -6,7 +6,7 @@ $env:DSH_HOME = $tmp
 $cfgDir = Join-Path $tmp 'restart-dsh'
 New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
 $cfgFile = Join-Path $cfgDir 'config.json'
-'{ "pendingTtlHours": 0.5, "coldKeepDays": 7 }' | Set-Content $cfgFile -Encoding ASCII
+'{ "pendingTtlMinutes": 30, "coldKeepDays": 7 }' | Set-Content $cfgFile -Encoding ASCII
 $wsA = Join-Path $tmp 'wsA'
 $wsB = Join-Path $tmp 'wsB'
 New-Item -ItemType Directory -Force -Path $wsA, $wsB | Out-Null

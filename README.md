@@ -105,7 +105,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   "costPerRoundYuan": 0.5,
   "balanceYuan": 20,
   "lowBalanceStopYuan": 3,
-  "pendingTtlHours": 0.5,
+  "pendingTtlMinutes": 30,
   "coldKeepDays": 7,
   "exePath": "D:\\deepseek H\\DeepSeek Harness.exe",
   "pendingPath": ""
@@ -119,7 +119,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
 | `restoreDraft` | `light` | 接续文件回填强度：`off`（不回填）/ `default`（固定文本回填：写 `restoreDefaultText`）/ `light`（轻量回填：框里已有字就跳过）/ `full`（全量回填：覆盖整框）。**0.4.0 起生效；0.6.1 把「默认值回填」改名为「固定文本回填」**。注意 `off` 只是不往框里写，接续文件照样会被读出来（`pending_read` 还能看到） |
 | `restoreDefaultText` | `已重启` | 选 `default` 档时写进框里的那句话 |
-| `pendingTtlHours` | 0.5 | 热备时长（小时）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备。可填小数，`0.5` = 30 分钟 |
+| `pendingTtlMinutes` | 30 | 热备时长（分钟）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备。默认 30 分钟，可填小数 |
 | `coldKeepDays` | 7 | 冷备保留天数：热备超时后转冷备，保留这么多天；每天首次运行清一次过期冷备。冷备**不会**自动读，只有用户明确说「读取接续文件」时才读 |
 | `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动发送：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
@@ -244,7 +244,7 @@ full
 DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手改 JSON：
 
 - **前摇 / 后摇 / 体面等待**（秒）——10 / 20 / 5 是默认值
-- **热备时长**（小时）——默认 0.5（30 分钟）；没超时的话不管回填档是什么都会读
+- **热备时长**（分钟）——默认 30；没超时的话不管回填档是什么都会读
 - **冷备保留**（天）——默认 7；热备超时后转进冷备，每天首次运行清一次过期的
 - **回填强度**——`off` 不写回 / `light` 框里没字才写 / `full` 覆盖整框
 - **自动发送**——回填后自动敲回车；默认关
@@ -304,6 +304,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.6**：热备时长的单位从「小时」改成「分钟」，默认 30，面板直接显示 30 而不是 0.5。`config.json` 里的字段改名 `pendingTtlMinutes`；读到 0.9.0–0.9.5 的 `pendingTtlHours` 会自动乘 60 迁过来，0.8 时代的 `pendingTtlHours: 6`（没有 `coldKeepDays`）仍按旧语义迁成 30 分钟。脚本版的 `dsh-restart-config.ps1` / `dsh-restart-pending.ps1` 同步改成分钟。
 - **0.9.5**：脚本版补齐到和插件版同一套语义。新增 `scripts\dsh-restart-pending.ps1`（PowerShell 写的热备/冷备、按会话/工作区分文件、AGENTS.md 标记块），`restart-dsh.ps1` 支持 `-List / -Read / -Read -Cold / -Clear / -Clear -All / -Clear -ColdOnly / -WriteOnly`，和插件版共用 `config.json` 与 `pending\`。插件启动时把自带脚本同步到 `$DSH_HOME\restart-dsh\scripts\`，设置页加了「生成/更新脚本版」按钮。顺带修了 `dsh-restart-config.ps1` 两个老问题：`pendingTtlHours` 用 `[int]` 读会把 0.5 变 0、默认值还是 6。所有 `.ps1` 统一 UTF-8 带 BOM——没 BOM 时 PowerShell 5.1 把中文读成乱码，测试脚本当场语法错误。
 - **0.9.4**：修「热备时长」显示 6 小时——两个原因。① 0.9.0 换成热备/冷备后默认值改成 0.5 小时，但老 `config.json` 里还存着 0.8 时代的 `pendingTtlHours: 6`，读配置时旧值盖过了新默认；现在读到「没有 `coldKeepDays` 字段的配置」就当成老配置，自动把 6 迁成 0.5。② 读配置/存配置对 `pendingTtlHours` 用了 `Math.floor`，0.5 会被抹成 0——热备刚写就过期。现在这个字段按两位小数保留，面板输入框也允许 0.1 步进，说明里写了「0.5 = 30 分钟」。
 - **0.9.3**：兜底保留，但改成「先核对输出」——20 秒后读会话日志（`$DSH_HOME\sessions\<工作区>\<会话>\session*.jsonl.zstd`，按 zstd 帧扫尾部 512KB），只有看到 `time > 武装时刻` 的 `turn/end` 或「只有 text、没有 tool-call」的收尾 assistant 消息，才认为 `outputDone` 成立并动手；没落盘每 5 秒再看，10 分钟等不到只撤武装。工作票的 `outputDone` 从此有机器证据，不再只靠自觉。
