@@ -51,7 +51,7 @@ ok('冷备天数向下取整', c.coldKeepDays === 3, String(c.coldKeepDays));
 // 7) 防循环：默认宽松 12 次/小时、同内容 6 小时
 writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7 }), 'utf8');
 c = readConfig();
-ok('防循环默认宽松', c.guardLevel === 'loose' && c.guardMaxPerHour === 12 && c.guardSameContentHours === 6, JSON.stringify([c.guardLevel, c.guardMaxPerHour, c.guardSameContentHours]));
+ok('防循环默认标准', c.guardLevel === 'standard' && c.guardMaxPerHour === 6 && c.guardSameContentHours === 12, JSON.stringify([c.guardLevel, c.guardMaxPerHour, c.guardSameContentHours]));
 
 // 8) 旧三档配置自动迁移成次数/小时
 writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7, loopGuardLevel: 'strict' }), 'utf8');
@@ -64,7 +64,7 @@ c = readConfig();
 ok('自定义 0 = 不限制 能存回', r.ok === true && c.guardMaxPerHour === 0 && c.guardSameContentHours === 0 && c.guardLevel === 'custom', JSON.stringify([c.guardMaxPerHour, c.guardSameContentHours, c.guardLevel]));
 r = saveConfig({ guardLevel: 'whatever' });
 c = readConfig();
-ok('非法等级归 loose', r.ok === true && c.guardLevel === 'loose', String(c.guardLevel));
+ok('非法等级归 standard', r.ok === true && c.guardLevel === 'standard', String(c.guardLevel));
 
 // 10) 低价时段开关与起止时间
 r = saveConfig({ pricingMode: 'manual', offPeakEnabled: 'on', offPeakStart: '23:30', offPeakEnd: '07:15' });

@@ -15,8 +15,8 @@ const readme = fs.readFileSync('README.md', 'utf8');
 let pass = 0, fail = 0;
 const ok = (n, cond) => { cond ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n)); };
 
-ok('版本 0.10.13', pkg.version === '0.10.13');
-ok('client VERSION 0.10.13', c.includes('var VERSION = "0.10.13"'));
+ok('版本 1.0.1', pkg.version === '1.0.1');
+ok('client VERSION 1.0.1', c.includes('var VERSION = "1.0.1"'));
 
 const iNav = c.indexOf('if (/zh/i.test(nav)) return "zh";');
 const iHtml = c.indexOf('documentElement.getAttribute("lang")');
@@ -24,7 +24,7 @@ ok('先看 navigator.language', iNav > 0 && iHtml > 0 && iNav < iHtml);
 ok('默认 uiLang = auto', DEFAULTS.uiLang === 'auto');
 ok('readConfig 无配置时 uiLang=auto', readConfig().uiLang === 'auto');
 ok('README 有 0.10.13 要点', readme.includes('0.10.13'));
-ok('README 面板标题 0.10.13', readme.includes('设置面板（0.10.13）'));
+ok('README 面板标题 1.0.1', readme.includes('设置面板（1.0.1）'));
 
 // 本机 live 配置里不应再是 en（是 en 的话中文用户会看到英文面板）
 try {

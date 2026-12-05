@@ -19,7 +19,7 @@ function ok(name, cond) {
 
 console.log('== 0.10.10 布局 / 点星 / 双语');
 
-ok('版本 >= 0.10.10', /var VERSION = "0\.10\.\d+"/.test(c));
+ok('client VERSION 1.0.1', /var VERSION = "1\.0\.1"/.test(c));
 ok('package.json 与 client VERSION 一致', pkg.version === (c.match(/var VERSION = "([^"]+)"/) || [])[1]);
 
 // 布局：标签列收窄、按钮内边距收小、说明列吃满

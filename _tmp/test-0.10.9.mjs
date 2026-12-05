@@ -11,7 +11,7 @@ function ok(name, cond) {
   else { fail++; console.log('FAIL', name); }
 }
 
-ok('版本 >= 0.10.10', /var VERSION = "0\.10\.\d+"/.test(client));
+ok('client VERSION 1.0.1', /var VERSION = "1\.0\.1"/.test(client));
 ok('说明支持换行', /\[data-dr-hint\]\{[^}]*white-space:pre-line/.test(client));
 ok('接续路径说明拆两行', client.includes('默认 D:\\\\.dsh\\\\restart-dsh\\\\pending；\\n按会话分文件'));
 ok('脚本版说明拆三行', client.includes('生成：按当前设置生成一个脚本到 restart-dsh\\\\scripts\\\\；\\n覆盖：'));

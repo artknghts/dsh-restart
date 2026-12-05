@@ -1,6 +1,11 @@
 {
   "name": "dsh-restart",
-  "version": "0.9.9",
-  "description": "让 AI 自己重启 DSH：注册 restart_dsh / pending_read / pending_clear 三个工具，命令行卡死或插件装好后不必手动重启。",
-  "entry": { "name": "dsh-restart", "inject": ["tools"] }
+  "version": "1.0.1",
+  "description": "让 AI 自己重启 DSH 并接续上一轮（dsh-restart-relay）：restart_dsh / pending_read / pending_clear 三个工具。",
+  "entry": {
+    "name": "dsh-restart",
+    "inject": [
+      "tools"
+    ]
+  }
 }
