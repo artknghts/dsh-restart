@@ -474,10 +474,13 @@ function registerScriptsListRoute(ctx) {
 // 跑脚本自己的 Get-DshRestartConfig（dsh-restart-read-config.ps1），只把脚本真正用到的那几项回给面板；
 // 面板上插件专用的项（回填强度、自动发送、额度、低余额阈值）不跟着变，免得一次重读把用户还没保存的编辑抹掉。
 const SCRIPT_SETTING_KEYS = ['preDelaySec', 'relaunchDelaySec', 'gracefulWaitSec', 'pendingTtlMinutes', 'coldKeepDays', 'exePath', 'pendingPath'];
-function readScriptConfig() {
+function readScriptConfig(pickFile) {
   return new Promise((resolve) => {
-    const file = join(restartRoot(), 'scripts', 'dsh-restart-read-config.ps1');
-    if (!existsSync(file)) { resolve({ ok: false, why: '脚本版还没生成，先点「生成/更新脚本版」' }); return; }
+    const dir = join(restartRoot(), 'scripts');
+    const chosen = pickFile && /^[A-Za-z0-9._-]+\.(ps1|cmd|bat|mjs|js)$/.test(pickFile) ? pickFile : '';
+    const file = join(dir, 'dsh-restart-read-config.ps1');
+    if (!existsSync(file)) { resolve({ ok: false, why: '脚本版还没生成，先点「生成」' }); return; }
+    if (chosen && !existsSync(join(dir, chosen))) { resolve({ ok: false, why: '找不到脚本 ' + chosen }); return; }
     let child;
     try {
       child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
@@ -499,7 +502,7 @@ function readScriptConfig() {
       const picked = {};
       for (const k of SCRIPT_SETTING_KEYS) if (Object.prototype.hasOwnProperty.call(cfg, k)) picked[k] = cfg[k];
       log('脚本版设置已读出：' + JSON.stringify(picked));
-      done({ ok: true, config: picked, configPath: cfg.configPath, configExists: !!cfg.configExists });
+      done({ ok: true, file: chosen, config: picked, configPath: cfg.configPath, configExists: !!cfg.configExists });
     });
   });
 }
@@ -517,7 +520,9 @@ function registerScriptConfigRoute(ctx) {
     if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
     const method = String((req && req.method) || 'GET').toUpperCase();
     if (method !== 'GET') return send(405, { error: 'method not allowed' });
-    readScriptConfig().then((r) => send(r.ok ? 200 : 500, r)).catch((e) => send(500, { ok: false, why: String((e && e.message) || e) }));
+    let pickFile = '';
+    try { pickFile = new URL(String(req.url || ''), 'http://127.0.0.1').searchParams.get('file') || ''; } catch {}
+    readScriptConfig(pickFile).then((r) => send(r.ok ? 200 : 500, r)).catch((e) => send(500, { ok: false, why: String((e && e.message) || e) }));
   };
   const attempt = (n) => {
     let ws;
