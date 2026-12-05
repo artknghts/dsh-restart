@@ -17,12 +17,12 @@ DSH 目前没有 `--quit` 也没有本机 IPC 退出通道（我是把 `app.asar
 
 ```powershell
 # 在你的 DSH profile 目录里（例如 D:\.dsh\profiles\desktop）
-npm install github:<你的用户名>/dsh-restart --save-exact --legacy-peer-deps
+npm install github:artknghts/dsh-restart --save-exact --legacy-peer-deps
 ```
 
 然后把 `dsh-restart` 加进该 profile `package.json` 的 `dsh.profile.bundles`，重启 DSH 一次。
 
-> **注意：装完（或改完代码）必须新开一个会话。** 会话的工具表在启动时装配，之后不刷新——旧会话里 `restart_dsh` 不会凭空出现，新行为也不会生效。这不是没装上。
+> **注意：装完（或改完插件代码）要重启 DSH 才生效** —— 工具是插件加载时注册的。重启后对已有会话同样生效，不必另开会话。只看「注册表回读 7 个、含自身=true」，就能确认装上了。
 
 ## 卸载
 
@@ -45,10 +45,10 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 #    文件里 <!-- dsh-restart:pending:begin --> 到 <!-- dsh-restart:pending:end --> 之间的内容整段删掉
 ```
 
-卸载不需要重启 DSH 才生效，但**旧会话的工具表里 `restart_dsh` 会留到该会话结束**（工具表在会话启动时装配）——想立刻看不到它，新开一个会话。
+卸载后重启一次 DSH，`restart_dsh` 就不再注册（工具是插件加载时注册的，不重启它也还在内存里）。
 ## 脚本版（不装插件）
 
-仓库里的 `scripts/` 就是完整实现，可以直接拿来用。适合两种人：不想装插件、只想在终端敲一条；以及**老会话**——插件版改完代码得新开会话才认，脚本版不依赖工具表。
+仓库里的 `scripts/` 就是完整实现，可以直接拿来用。适合两种人：不想装插件、只想在终端敲一条；以及**插件加载不了的时候**——脚本版不依赖工具表。
 
 装了插件的话，设置页有「生成/更新脚本版」按钮，会把脚本同步到 `$DSH_HOME\restart-dsh\scripts\`（插件每次启动也会自动同步一遍，升级后脚本版跟着升级）。
 
@@ -291,7 +291,7 @@ turn-stopping 到达；armed=yes
 
 | 现象 | 断在哪 | 怎么办 |
 |---|---|---|
-| 新会话里根本没有 `restart_dsh` 这个工具 | 插件没加载 | 看 profile `package.json` 的 `dsh.profile.bundles` 里有没有 `dsh-restart`；日志里应该有 `已注册工具` 与 `含自身=true`。装完/改完必须**新开会话**，旧会话不会刷新工具表 |
+| 看不到 `restart_dsh` 这个工具 | 插件没加载 | 看 profile `package.json` 的 `dsh.profile.bundles` 里有没有 `dsh-restart`；日志里应该有 `已注册工具` 与 `含自身=true`。装完/改完要**重启 DSH** 才注册 |
 | 日志只有 `spawn 成功，子进程 pid=...`，紧接着 `restart.ps1 已退出 code=0`，之后什么都没有 | 脚本根本没跑起来 | v0.3.8 及更早的 bug：直接 detached 起 `powershell.exe`，PowerShell 5.1 在 `DETACHED_PROCESS` 下会秒退（退出码 0、零日志）。升级到 **0.3.9+** |
 | 工具调用返回一片空白、没有回执 | 回执渲染 bug | v0.3.8 及更早：`render` 把参数当成了结果。升级到 **0.3.9+** |
 | 日志出现 `缺少 -RelaunchScript，放弃` | 脚本是手工跑的，没带拉起脚本 | 正常现象——手工跑要自己加 `-RelaunchScript scripts\relaunch.ps1`。正式用法是调用 `restart_dsh` |
