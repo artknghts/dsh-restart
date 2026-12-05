@@ -29,15 +29,34 @@ function pluginVersion() {
 }
 
 let armed = null;
+let armTimer = null;
+
+function log(m) {
+  try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {}
+}
 
 function spawnRestart(delaySeconds, reason) {
+  log('正要 spawn restart.ps1：延迟 ' + delaySeconds + 's，原因=' + JSON.stringify(reason) + '，脚本=' + RESTART_PS1);
   const child = spawn(
     'powershell.exe',
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
      '-DelaySeconds', String(delaySeconds), '-Reason', reason, '-RelaunchScript', RELAUNCH_PS1],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
+  child.on('error', (e) => log('spawn 出错：' + (e && e.message ? e.message : e)));
+  child.on('exit', (code, sig) => log('restart.ps1 已退出 code=' + code + ' signal=' + sig));
   child.unref();
+  log('spawn 成功，子进程 pid=' + child.pid);
+}
+
+function fire(reason, via) {
+  if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+  try {
+    log('触发重启（' + via + '），原因=' + JSON.stringify(reason));
+    spawnRestart(5, reason);
+  } catch (err) {
+    log('拉起重启脚本失败：' + (err && err.message ? err.message : err));
+  }
 }
 
 const PERMIT = [
@@ -52,7 +71,6 @@ function permitText() {
 }
 
 export function apply(ctx) {
-  const log = (m) => { try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {} };
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';
@@ -68,15 +86,11 @@ export function apply(ctx) {
   }
 
   ctx.on('agent/turn-stopping', () => {
+    log('turn-stopping 到达；armed=' + (armed ? 'yes' : 'no'));
     if (!armed) return;
     const a = armed;
     armed = null;
-    try {
-      spawnRestart(5, a.reason);
-      process.stderr.write('[dsh-restart] 回合结束，5 秒后重启（原因：' + a.reason + '）\n');
-    } catch (err) {
-      process.stderr.write('[dsh-restart] 拉起重启脚本失败：' + (err && err.message ? err.message : err) + '\n');
-    }
+    fire(a.reason, 'turn-stopping 钩子');
   });
 
   reg(defineToolCompat({
@@ -95,7 +109,7 @@ export function apply(ctx) {
       cwd: { type: 'string', description: '把接续写进哪个工作区的 AGENTS.md，默认当前工作目录' },
     },
     output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
-    execute: async (args = {}) => {
+    execute: async (args = {}, exec) => {
       const signed = {
         dataSaved: args.dataSaved === true,
         outputDone: args.outputDone === true,
@@ -108,7 +122,10 @@ export function apply(ctx) {
       const pendingText = String(args.pending || '').trim();
       const needContinuation = pendingText !== '';
       const reason = String(args.reason || '');
-      const cwd = String(args.cwd || process.cwd());
+      // cwd 默认取“调用者所在会话的工作区”，取不到才退回 process.cwd()（后者是 profile 目录）
+      const sessionCwd = exec && exec.agent && exec.agent.session && exec.agent.session.header
+        && exec.agent.session.header.meta && exec.agent.session.header.meta.cwd;
+      const cwd = String(args.cwd || sessionCwd || process.cwd());
       const finalPending = needContinuation ? pendingText : '（本次重启：判定无需接续。上一轮的上下文请查阅对话记录。）';
       let rec; let w;
       try { rec = writePending({ pending: finalPending, reason, cwd }); }
@@ -116,6 +133,15 @@ export function apply(ctx) {
       try { w = ensureAgentsBlock(cwd, rec); }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
+      // 定时兜底：钩子没来（或没被派发）时，25 秒后照样重启，别让用户干等
+      if (armTimer) clearTimeout(armTimer);
+      armTimer = setTimeout(() => {
+        if (!armed) return;
+        const a = armed;
+        armed = null;
+        fire(a.reason, '25 秒定时兜底（钩子没到）');
+      }, 25000);
+      if (armTimer.unref) armTimer.unref();
       const now = new Date().toISOString();
       const lines = [
         '工作票已签（' + now + '）',
@@ -157,6 +183,7 @@ export function apply(ctx) {
     execute: async () => {
       const wasArmed = armed !== null;
       armed = null;
+      if (armTimer) { clearTimeout(armTimer); armTimer = null; }
       const rec = readPending();
       const had = clearPending();
       const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());

@@ -1,8 +1,6 @@
-﻿param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
+param([int]$DelaySeconds = 30, [string]$Reason = '', [string]$RelaunchScript = '')
 $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-$logDir = Join-Path $env:USERPROFILE '.dsh-restart'
-New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-$log = Join-Path $logDir 'restart.log'
+$log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
 $name = 'DeepSeek Harness'
 

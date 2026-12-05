@@ -32,7 +32,7 @@ npm install github:<你的用户名>/dsh-restart --save-exact --legacy-peer-deps
 
 ## 日志
 
-`%USERPROFILE%\.dsh-restart\restart.log`
+`$DSH_HOME\restart-dsh.log`（默认 `%USERPROFILE%\.dsh\restart-dsh.log`）。插件、restart.ps1、relaunch.ps1 都写这一份：`apply()` / `注册成功` / `turn-stopping 到达` / `触发重启` / `收到重启请求` / `[relaunch]` 都在里面，按时间顺序看就能判断重启是谁触发的、走到哪一步。
 
 ## 已知限制
 
