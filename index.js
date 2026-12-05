@@ -234,6 +234,7 @@ function registerPendingRoute(ctx) {
       balanceYuan: liveBalance && liveBalance.ok ? liveBalance.balance : 0,
       balanceAt: liveBalance && liveBalance.at ? liveBalance.at : 0,
       lowBalanceStopYuan: cfg.lowBalanceStopYuan,
+      loopGuardLevel: cfg.loopGuardLevel,
       costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
       pendingId: rec ? rec.id : null,

@@ -48,6 +48,23 @@ r = saveConfig({ coldKeepDays: 3.9 });
 c = readConfig();
 ok('冷备天数向下取整', c.coldKeepDays === 3, String(c.coldKeepDays));
 
+// 7) 防循环等级：默认 standard
+writeFileSync(configPath(), JSON.stringify({ pendingTtlMinutes: 30, coldKeepDays: 7 }), 'utf8');
+c = readConfig();
+ok('防循环等级默认 standard', c.loopGuardLevel === 'standard', String(c.loopGuardLevel));
+
+// 8) 三种等级都能存回来
+for (const lv of ['loose', 'standard', 'strict']) {
+  r = saveConfig({ loopGuardLevel: lv });
+  c = readConfig();
+  ok('防循环等级可存 ' + lv, r.ok === true && c.loopGuardLevel === lv, String(c.loopGuardLevel));
+}
+
+// 9) 非法等级归一成 standard
+r = saveConfig({ loopGuardLevel: 'whatever' });
+c = readConfig();
+ok('非法等级归 standard', r.ok === true && c.loopGuardLevel === 'standard', String(c.loopGuardLevel));
+
 rmSync(base, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

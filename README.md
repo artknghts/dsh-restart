@@ -133,6 +133,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `priceOutputPerM` | 0 | 输出单价，元/百万 token。**0.9.8 起** |
 | `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
 | `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 <= 阈值就停自动发送，0 = 关。**0.6.0 起** |
+| `loopGuardLevel` | `standard` | 自动发送的防循环档：`loose` 宽松（60 分钟最多 4 次、同内容 6 小时）/ `standard` 标准（30 分钟 2 次、12 小时）/ `strict` 严格（15 分钟 1 次、24 小时）。**0.9.9 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪（目录）；空 = `$DSH_HOME\restart-dsh\pending`，相对路径按 `$DSH_HOME` 解析。**0.9.0 起按会话分文件**：热备在 `pending\hot\`，冷备在 `pending\cold\`，旧的单文件 `restart-pending.json` 会自动迁进 `hot\` |
 
@@ -308,6 +309,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.9**：防循环从写死的「30 分钟 2 次 + 12 小时同内容」改成三档：`loopGuardLevel` = `loose` 宽松（60 分钟最多 4 次、同内容 6 小时）/ `standard` 标准（30 分钟 2 次、12 小时）/ `strict` 严格（15 分钟 1 次、24 小时），面板上直接选。拦截时会说清是哪一档、哪个窗口、几次。脚本版只负责重启和读写接续，自动发送的节流在面板/浏览器那侧，所以脚本版没有对应旋钮。
 - **0.9.8**：每轮花费不再拍脑袋——新增 `lib/usage.mjs` 从会话日志（`$DSH_HOME/sessions/**/session.v4.jsonl.zstd`）里读最近 N 轮的真实 token 用量（`inputTokens` / `cacheReadTokens` / `outputTokens`），按你填的单价折成元，`budgetYuan` 的累计改用它；取不到日志或单价填 0 时退回 `costPerRoundYuan`。新增只读接口 `GET /dsh-restart/usage`（结果缓存 30 秒）。顺手修掉一个一直没生效的闸门：`loopGuard(text)` 没拿到 `state`，里面的「仅谷时」「低余额」「总开销」三段全部抛 ReferenceError 被静默吞掉——现在传了 `state`；预算累计的「次数」也从 `log.length`（函数的参数个数，恒为小常数）改成真实的自动提交次数。
 - **0.9.7**：「重新读取」改成读**脚本版**的设置——面板不再只把 `config.json` 重读一遍，而是跑脚本自己的 `Get-DshRestartConfig`（`scripts\dsh-restart-read-config.ps1`），拿到脚本实际会用的值（含默认值补齐和老字段迁移），只更新前摇/后摇/体面等待/热备时长/冷备保留/接续路径这几项；回填强度、自动发送、额度这些插件专用项不动。读不到脚本（没生成、PowerShell 失败）时给出原因，不会把面板清空。新增只读接口 `GET /dsh-restart/script-config`。
 - **0.9.6**：热备时长的单位从「小时」改成「分钟」，默认 30，面板直接显示 30 而不是 0.5。`config.json` 里的字段改名 `pendingTtlMinutes`；读到 0.9.0–0.9.5 的 `pendingTtlHours` 会自动乘 60 迁过来，0.8 时代的 `pendingTtlHours: 6`（没有 `coldKeepDays`）仍按旧语义迁成 30 分钟。脚本版的 `dsh-restart-config.ps1` / `dsh-restart-pending.ps1` 同步改成分钟。
