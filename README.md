@@ -101,7 +101,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `gracefulWaitSec` | 5 | 关窗请求发出后等多久，还不退就强杀 |
 | `restoreDraft` | `light` | 接续文件回填强度：`off`（不回填）/ `default`（固定文本回填：写 `restoreDefaultText`）/ `light`（轻量回填：框里已有字就跳过）/ `full`（全量回填：覆盖整框）。**0.4.0 起生效；0.6.1 把「默认值回填」改名为「固定文本回填」**。注意 `off` 只是不往框里写，接续文件照样会被读出来（`pending_read` 还能看到） |
 | `restoreDefaultText` | `已重启` | 选 `default` 档时写进框里的那句话 |
-| `pendingTtlHours` | 0.5 | 热备时长（小时）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备 |
+| `pendingTtlHours` | 0.5 | 热备时长（小时）：这段时间内，不管回填档是什么都会读这条接续；超时自动转冷备。可填小数，`0.5` = 30 分钟 |
 | `coldKeepDays` | 7 | 冷备保留天数：热备超时后转冷备，保留这么多天；每天首次运行清一次过期冷备。冷备**不会**自动读，只有用户明确说「读取接续文件」时才读 |
 | `autoSubmit` | `off` | 回填之后自动敲回车把内容发出去：`off` / `on`。**0.4.1 起生效**，默认关。开了以后有防循环闸：同一进程 30 分钟内最多自动发 2 次、12 小时内同样内容不再重复发，触发闸门时只记 `DSHRESTART_SUBMIT_SKIP` 不发送 |
 | `autoSubmitValleyOnly` | `off` | 仅谷时自动发送：`on` 时只在谷时自动发送。峰时 = 工作日 09:00-12:00 与 14:00-18:00；午间 12:00-14:00、18:00 之后、整个周末都算谷时（与 `dsh-bili-scroll` 的峰谷口径一致）。**0.6.0 起，0.6.1 修正口径** |
@@ -285,6 +285,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.9.4**：修「热备时长」显示 6 小时——两个原因。① 0.9.0 换成热备/冷备后默认值改成 0.5 小时，但老 `config.json` 里还存着 0.8 时代的 `pendingTtlHours: 6`，读配置时旧值盖过了新默认；现在读到「没有 `coldKeepDays` 字段的配置」就当成老配置，自动把 6 迁成 0.5。② 读配置/存配置对 `pendingTtlHours` 用了 `Math.floor`，0.5 会被抹成 0——热备刚写就过期。现在这个字段按两位小数保留，面板输入框也允许 0.1 步进，说明里写了「0.5 = 30 分钟」。
 - **0.9.3**：兜底保留，但改成「先核对输出」——20 秒后读会话日志（`$DSH_HOME\sessions\<工作区>\<会话>\session*.jsonl.zstd`，按 zstd 帧扫尾部 512KB），只有看到 `time > 武装时刻` 的 `turn/end` 或「只有 text、没有 tool-call」的收尾 assistant 消息，才认为 `outputDone` 成立并动手；没落盘每 5 秒再看，10 分钟等不到只撤武装。工作票的 `outputDone` 从此有机器证据，不再只靠自觉。
 - **0.9.2**：删掉「20 秒定时兜底」——它从调用工具那一刻起算，长回合会在回复还没生成完时把进程掐掉（2026-12-05 21:31 真发生了，日志里是「20 秒定时兜底（钩子没到）」）。现在只认 `agent/turn-stopping`；钩子 5 分钟不来就撤武装、只写日志，不关进程。另修工作区取错：之前只读 `header.meta.cwd`，拿到的是 `D:\.dsh\profiles\desktop`（启动目录），接续记录被写进 profile 的 `AGENTS.md`，工作区里看不见；现在按 `session.cwd → header.cwd → header.meta.cwd → exec.cwd` 依次取，并拒绝 profiles 目录，取到哪个字段会写进日志。
 - **0.9.1**：设置页加「版本 + 检查更新」——读 GitHub 的 `releases/latest` 和本机版本比，有新版给下载地址，本机比发布版新也直说；只查不下载。新增只读接口 `GET /dsh-restart/check-update`，`/dsh-restart/config` 的 GET 回包带上 `version`（面板不再靠写死的版本号）。
