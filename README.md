@@ -70,7 +70,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 
 ## 配置文件
 
-`$DSH_HOME\dsh-restart.config.json`（默认 `%USERPROFILE%\.dsh\dsh-restart.config.json`）。文件不存在就用内置默认值；存在则按字段覆盖，写坏的字段会被忽略并回落到默认值。
+`$DSH_HOME\restart-dsh\config.json`（默认 `%USERPROFILE%\.dsh\dsh-restart.config.json`）。文件不存在就用内置默认值；存在则按字段覆盖，写坏的字段会被忽略并回落到默认值。
 
 ```json
 {
@@ -229,7 +229,7 @@ DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手�
 - **接续存放路径**——留空就是 `$DSH_HOME\restart-pending.json`
 - **★ 去 GitHub 点星**——跳到仓库
 
-保存写进 `$DSH_HOME\dsh-restart.config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**（反过来，手改 JSON 后点「重新读取」也能看到——它只是把磁盘上的配置再读一遍，丢弃页面上还没保存的改动，不写盘）。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `restart-pending.json` 所在目录）和「恢复默认」。。
+保存写进 `$DSH_HOME\restart-dsh\config.json`，和脚本版读的是同一份：**面板改完，脚本版立刻跟着变**（反过来，手改 JSON 后点「重新读取」也能看到——它只是把磁盘上的配置再读一遍，丢弃页面上还没保存的改动，不写盘）。按钮排里还有「打开接续文件夹」（直接开资源管理器到 `restart-pending.json` 所在目录）和「恢复默认」。。
 
 生效时机：回填 / 自动发送 → 下一轮重启后立刻按新值跑；前摇 / 后摇 / 体面等待 → 下一次调用 `restart_dsh` 时读。面板本身改完不用重启 DSH（客户端会被热重挂），但**新装的第一版仍需重启一次**，让宿主把这一节注册进去。
 ## 日志
@@ -279,6 +279,7 @@ turn-stopping 到达；armed=yes
 ## 版本要点
 
 - **0.6.1**：「默认值回填」改名「固定文本回填」，注释不再有歧义；谷时口径改成与 `dsh-bili-scroll` 一致（工作日 09-12、14-18 为峰，其余与周末为谷）；设置页新增「打开接续文件夹」按钮；「重读」改叫「重新读取」并加说明。
+- **0.8.0**：目录收敛到 `$DSH_HOME\restart-dsh\`（`config.json` + `pending\` + `scripts\`，旧的 `$DSH_HOME\dsh-restart.config.json` 首次读取时自动迁移）；余额改为启动时与每 10 分钟自动读取（面板不再手填），低于阈值就不自动发送；设置面板底部只留一个「文件目录」按钮。
 - **0.7.0**：谷时拆成「中午谷时」和「夜间谷时」两个开关（与 `dsh-bili-scroll` 一致）；面板上余额可以直接点「读取」从 DeepSeek 官方接口取（API key 优先、账号服务兜底），读不到还可以手填；面板底部那行路径改成按钮，一点就打开配置文件所在目录；`restoreDraft` 的注释按你的要求只留一句「不回填也会读取未超时的接续文件」。
 - **0.6.0**：默认档位更顺手（`restoreDraft` 默认 `light`）；「接续文件回填强度」四档（不回填 / 默认值回填 / 轻量回填 / 全量回填）；新增「默认回填文字」「仅谷时自动执行」「当前余额 + 低余额停止」「恢复默认设置」按钮；`POST /dsh-restart/config` 支持 `{ "reset": true }`。
 - **0.5.0**：设置页多出「自动重启」一节（前摇/后摇/体面等待/接续过期/回填强度/自动发送/总开销上限/每轮估算/接续路径/点星），配置读写接口 `GET`·`POST /dsh-restart/config`。

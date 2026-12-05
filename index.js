@@ -1,7 +1,7 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
-import { readConfig, saveConfig, DEFAULTS, resolvePendingPath } from './lib/config.mjs';
-import { appendFileSync, readFileSync, existsSync } from 'node:fs';
+import { readConfig, saveConfig, DEFAULTS, resolvePendingPath, restartRoot } from './lib/config.mjs';
+import { appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
@@ -27,6 +27,38 @@ const LOG = join(dshHome(), 'restart-dsh.log');
 function pluginVersion() {
   try { return JSON.parse(readFileSync(join(here, 'package.json'), 'utf8')).version || '?'; }
   catch { return '?'; }
+}
+
+let liveBalance = null;
+let liveTimer = null;
+function refreshLiveBalance(ctx) {
+  const get = (n) => { try { return ctx.get ? ctx.get(n) : undefined; } catch { return undefined; } };
+  const done = (r) => { liveBalance = r; log(r.ok ? ("自动读余额：" + r.balance + " " + r.currency + "（" + r.via + "）") : ("自动读余额失败：" + r.why)); return r; };
+  return (async () => {
+    try {
+      const credSvc = get("credentials");
+      if (credSvc && typeof credSvc.resolve === "function") {
+        let cred = null;
+        try { cred = await credSvc.resolve("DEEPSEEK_API_KEY"); } catch {}
+        if (cred && cred.value) {
+          const res = await fetch("https://api.deepseek.com/user/balance", { headers: { authorization: "Bearer " + cred.value }, signal: AbortSignal.timeout(8000) });
+          if (res.ok) {
+            const j = await res.json();
+            const list = Array.isArray(j && j.balance_infos) ? j.balance_infos : [];
+            const pick = list.filter((x) => x && String(x.currency).toUpperCase() === "CNY")[0] || list[0];
+            if (pick) return done({ ok: true, balance: Number(pick.total_balance) || 0, currency: pick.currency || "CNY", via: "api-key", at: Date.now() });
+          }
+        }
+      }
+      const acc = get("deepseekAccount");
+      if (acc && typeof acc.getBalance === "function") {
+        const b = await acc.getBalance({ version: "0.2.0-rc.2", locale: "zh-CN", timezoneOffsetSeconds: -(new Date().getTimezoneOffset() * 60) });
+        const w = b && b.status === "ready" ? (b.value || [])[0] : null;
+        if (w) return done({ ok: true, balance: Number(w.balance) || 0, currency: w.currency || "CNY", via: "account", at: Date.now() });
+      }
+      return done({ ok: false, why: "no-source", at: Date.now() });
+    } catch (e) { return done({ ok: false, why: String((e && e.message) || e), at: Date.now() }); }
+  })();
 }
 
 let armed = null;
@@ -100,7 +132,8 @@ function registerPendingRoute(ctx) {
       restoreDefaultText: cfg.restoreDefaultText,
       pendingTtlHours: cfg.pendingTtlHours,
       budgetYuan: cfg.budgetYuan,
-      balanceYuan: cfg.balanceYuan,
+      balanceYuan: liveBalance && liveBalance.ok ? liveBalance.balance : 0,
+      balanceAt: liveBalance && liveBalance.at ? liveBalance.at : 0,
       lowBalanceStopYuan: cfg.lowBalanceStopYuan,
       costPerRoundYuan: cfg.costPerRoundYuan,
       hasPending: !!rec,
@@ -219,9 +252,8 @@ function registerOpenDirRoute(ctx) {
     if (method !== 'POST') return send(405, { error: 'method not allowed' });
     try {
       const cfg = readConfig();
-      const file = resolvePendingPath(cfg);
-      const dir = dirname(file);
-      if (!existsSync(dir)) return send(404, { error: '目录还不存在：' + dir });
+      try { mkdirSync(restartRoot(), { recursive: true }); } catch {}
+      const dir = restartRoot();
       spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
       log('打开接续目录：' + dir);
       return send(200, { ok: true, dir });
@@ -314,12 +346,17 @@ function registerBalanceRoute(ctx) {
   attempt(0);
 }
 
+
 export function apply(ctx) {
   // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
   registerPendingRoute(ctx);
   registerConfigRoute(ctx);
   registerOpenDirRoute(ctx);
   registerBalanceRoute(ctx);
+  try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); mkdirSync(join(restartRoot(), 'scripts'), { recursive: true }); } catch {}
+  setTimeout(() => { refreshLiveBalance(ctx); }, 2000);
+  if (liveTimer) clearInterval(liveTimer);
+  liveTimer = setInterval(() => { refreshLiveBalance(ctx); }, 600000);
   log('apply() 被调用 (v' + pluginVersion() + ', pid ' + process.pid + ')');
   const reg = (def) => { try { ctx.tools.register(def); log('注册成功 ' + (def && def.name)); } catch (e) { log('注册失败 ' + (def && def.name) + ' : ' + (e && e.message ? e.message : e)); throw e; } };
   let startupNote = '';

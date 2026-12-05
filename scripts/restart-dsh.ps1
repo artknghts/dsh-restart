@@ -4,7 +4,7 @@
     .\scripts\restart-dsh.ps1 -Reason "装了新插件要重载"
     .\scripts\restart-dsh.ps1 -Reason "继续干活" -Pending "1) 看日志 2) 跑一次验收"
     .\scripts\restart-dsh.ps1 -Reason "立刻" -PreDelay 0 -PostDelay 25
-  注意：脚本版没有设置面板，节奏/路径只能改 $DSH_HOME\dsh-restart.config.json（或这里传参）。
+  注意：脚本版没有设置面板，节奏/路径只能改 $DSH_HOME\restart-dsh\config.json（或这里传参）。
 #>
 param(
   [string]$Reason = '',
@@ -27,7 +27,8 @@ if ($GracefulWait -lt 0) { $GracefulWait = $cfg.gracefulWaitSec }
 Say "脚本版：收到重启请求，原因='$Reason'"
 
 if (-not $NoPending -and -not [string]::IsNullOrWhiteSpace($Pending)) {
-  $pPath = if ($cfg.pendingPath) { $cfg.pendingPath } else { Join-Path $home_ 'restart-pending.json' }
+  $pPath = if ($cfg.pendingPath) { $cfg.pendingPath } else { Join-Path (Join-Path $home_ 'restart-dsh') 'pending\restart-pending.json' }
+New-Item -ItemType Directory -Force -Path (Split-Path $pPath) | Out-Null
   $rec = [ordered]@{
     version   = 1
     createdAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
