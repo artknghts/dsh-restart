@@ -682,6 +682,59 @@ function registerReestimateRoute(ctx) {
   attempt(0);
 }
 
+// 0.10.9：GitHub 点星状态。宿主有 GitHub token 时问 API，没有就 ok=false（面板按空心星处理）。
+function registerStarRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/starred';
+  const REPO = 'artknghts/dsh-restart';
+  const handler = async (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
+    const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+    let ok = false, starred = false, why = '';
+    if (!token) why = '没有 GitHub token，无法判断是否已点星';
+    else {
+      try {
+        const r = await fetch('https://api.github.com/user/starred/' + REPO, {
+          headers: {
+            authorization: 'Bearer ' + token,
+            accept: 'application/vnd.github+json',
+            'user-agent': 'dsh-restart',
+          },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (r.status === 204) { ok = true; starred = true; }
+        else if (r.status === 404) { ok = true; starred = false; }
+        else why = 'HTTP ' + r.status;
+      } catch (e) { why = (e && e.message) || String(e); }
+    }
+    send(200, { ok, starred, repo: REPO, why });
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册点星状态接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册点星状态接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（starred）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('点星状态接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 // 0.10.0：会话级开销。窗口从用户最后一次亲手输入开始，按当前模型峰谷价把窗口内的轮次折成元。
 function registerBudgetRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/budget';
@@ -930,6 +983,7 @@ export function apply(ctx) {
   registerScriptRoute(ctx);
   registerScriptsListRoute(ctx);
   registerScriptConfigRoute(ctx);
+  registerStarRoute(ctx);
   registerUsageRoute(ctx);
   registerBudgetRoute(ctx);
   registerReestimateRoute(ctx);
