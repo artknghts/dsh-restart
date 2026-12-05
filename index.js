@@ -37,10 +37,14 @@ function log(m) {
 
 function spawnRestart(delaySeconds, reason) {
   log('正要 spawn restart.ps1：延迟 ' + delaySeconds + 's，原因=' + JSON.stringify(reason) + '，脚本=' + RESTART_PS1);
+  // 2026-12-05 踩坑：detached + powershell.exe 在本机直接起不来——PS 5.1 在 DETACHED_PROCESS 下秒退，
+  // exit code 0、零日志、什么都没干（插件日志里只剩一句 restart.ps1 已退出 code=0）。
+  // 改成 detached 的 cmd.exe 代启：cmd 会脱离宿主 job 存活，等 powershell 跑完再退出。
+  const safeReason = String(reason).replace(/"/g, "'");
   const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
-     '-DelaySeconds', String(delaySeconds), '-Reason', reason, '-RelaunchScript', RELAUNCH_PS1],
+    'cmd.exe',
+    ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
+     '-DelaySeconds', String(delaySeconds), '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
   child.on('error', (e) => log('spawn 出错：' + (e && e.message ? e.message : e)));
@@ -108,7 +112,7 @@ export function apply(ctx) {
       reason: { type: 'string', description: '为什么重启，写进日志' },
       cwd: { type: 'string', description: '把接续写进哪个工作区的 AGENTS.md，默认当前工作目录' },
     },
-    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
     execute: async (args = {}, exec) => {
       const signed = {
         dataSaved: args.dataSaved === true,
@@ -117,7 +121,7 @@ export function apply(ctx) {
       };
       const missing = Object.keys(signed).filter((k) => signed[k] !== true);
       if (missing.length > 0) {
-        return { text: '拒绝武装：工作票没有签全（缺 ' + missing.join(', ') + '）。\n' + permitText() };
+        return '拒绝武装：工作票没有签全（缺 ' + missing.join(', ') + '）。\n' + permitText();
       }
       const pendingText = String(args.pending || '').trim();
       const needContinuation = pendingText !== '';
@@ -129,7 +133,7 @@ export function apply(ctx) {
       const finalPending = needContinuation ? pendingText : '（本次重启：判定无需接续。上一轮的上下文请查阅对话记录。）';
       let rec; let w;
       try { rec = writePending({ pending: finalPending, reason, cwd }); }
-      catch (e) { return { text: '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）' }; }
+      catch (e) { return '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）'; }
       try { w = ensureAgentsBlock(cwd, rec); }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       armed = { reason, cwd, at: Date.now() };
@@ -153,7 +157,7 @@ export function apply(ctx) {
         '已武装：本回合 turn-stopping 后 10 秒关进程、20 秒后拉起；反悔请调用 pending_clear。',
       ];
       if (startupNote) lines.push('（启动提示：' + startupNote + '）');
-      return { text: lines.join('\n') };
+      return lines.join('\n');
     },
   }));
 
@@ -161,17 +165,17 @@ export function apply(ctx) {
     name: 'pending_read',
     description: '读上一次重启留下的接续记录。clear=true 时读完即清（同时删掉 AGENTS.md 里那段标记块）。',
     parameters: { clear: { type: 'boolean', description: '读完后是否清除，默认 false' } },
-    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
     execute: async (args = {}) => {
       const rec = readPending();
       const body = describe(rec);
-      if (!rec) return { text: body };
+      if (!rec) return body;
       if (args.clear === true) {
         clearPending();
         const r = removeAgentsBlock(rec.cwd || process.cwd());
-        return { text: body + (r.ok ? '\n\n（已清除记录与 AGENTS.md 里的标记块）' : ('\n\n（记录已清，但 AGENTS.md 清理失败：' + r.reason + '）')) };
+        return body + (r.ok ? '\n\n（已清除记录与 AGENTS.md 里的标记块）' : ('\n\n（记录已清，但 AGENTS.md 清理失败：' + r.reason + '）'));
       }
-      return { text: body };
+      return body;
     },
   }));
 
@@ -179,7 +183,7 @@ export function apply(ctx) {
     name: 'pending_clear',
     description: '撤销尚未触发的重启武装，并清掉接续记录与 AGENTS.md 里那段标记块。',
     parameters: {},
-    output: { schema: {}, render: (r) => [{ type: 'text', text: String(r && r.text ? r.text : '') }] },
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
     execute: async () => {
       const wasArmed = armed !== null;
       armed = null;
@@ -189,7 +193,7 @@ export function apply(ctx) {
       const r = removeAgentsBlock((rec && rec.cwd) || process.cwd());
       const parts = [wasArmed ? '已撤销重启武装。' : '当前没有已武装的重启。'];
       parts.push(had ? ('接续记录已清；AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason))) : '本来就没有接续记录。');
-      return { text: parts.join(' ') };
+      return parts.join(' ');
     },
   }));
   // 诊断：注册完立刻回读这把 ctx 的注册表。若 definitions() 里看不到刚注册的三个，
