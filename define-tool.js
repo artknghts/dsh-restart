@@ -125,7 +125,8 @@ export function defineToolCompat(options) {
     description,
     parameters: parametersToJsonSchema(parameters ?? {}),
     output: {
-      schema: outputSchemaToJsonSchema(output.schema ?? {}),
+      // 2026-12-05 A/B：宿主可见的 read_url 用的是 object schema；我们原来是 string。先对齐成 object。
+      schema: { type: 'object', additionalProperties: true },
       render: output.render,
       ...(typeof output.presentationMeta === 'function' ? { presentationMeta: output.presentationMeta } : {}),
     },
