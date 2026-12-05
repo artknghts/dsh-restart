@@ -85,6 +85,22 @@ export function apply(ctx) {
     process.stderr.write('[dsh-restart] 启动检查待执行失败：' + (err && err.message ? err.message : err) + '\n');
   }
 
+  // 诊断：注册完立刻回读这把 ctx 的注册表。若 definitions() 里看不到刚注册的三个，
+  // 说明注册进了作用域外（scoped layer）——插件视角能注册、agent 视角看不见。
+  try {
+    const defs = ctx.tools.definitions ? ctx.tools.definitions() : null;
+    if (defs) {
+      const names = defs.map((d) => d && d.name);
+      log('注册表回读：共 ' + names.length + ' 个，含自身=' + names.includes('restart_dsh')
+        + '，含 bili_search=' + names.includes('bili_search')
+        + '，含 tieba_reply=' + names.includes('tieba_reply'));
+    } else {
+      log('注册表回读：definitions() 不可用');
+    }
+    log('self.get(global)=' + !!(ctx.tools.get && ctx.tools.get('restart_dsh')));
+  } catch (e) {
+    log('注册表回读出错：' + (e && e.message ? e.message : e));
+  }
   ctx.on('agent/turn-stopping', () => {
     log('turn-stopping 到达；armed=' + (armed ? 'yes' : 'no'));
     if (!armed) return;
