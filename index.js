@@ -508,6 +508,21 @@ function attachRoundUsage(rec, sessionId) {
       peak: !!last.peak,
       at: Number(last.time) || Date.now(),
     };
+    // 0.10.6：元的部分只放在接续记录里，跟本会话的限额做比较（面板上的 token 行不再折算成钱）。
+    try {
+      const b = budgetReport(cfg, sessionId);
+      const each = Number(ur.avgYuan) || 0;
+      const remain = b && b.ok ? Number(b.remainYuan) || 0 : 0;
+      const limit = b && b.ok ? Number(b.limitYuan) || 0 : 0;
+      rec.cost = {
+        eachYuan: each,
+        rounds: (ur.avg && ur.avg.rounds) || 0,
+        limitYuan: limit,
+        spentYuan: b && b.ok ? Number(b.spentYuan) || 0 : 0,
+        remainYuan: remain,
+        times: each > 0 && limit > 0 ? Math.floor(remain / each) : -1,
+      };
+    } catch (e) { log('接续记录附开销失败：' + ((e && e.message) || e)); }
     writeFileSync(rec.path, JSON.stringify(rec, null, 2), 'utf8');
   } catch (e) { log('接续记录附 token 用量失败：' + ((e && e.message) || e)); }
 }
