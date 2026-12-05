@@ -1,7 +1,7 @@
 import { defineToolCompat } from './define-tool.js';
 import { spawn } from 'node:child_process';
 import { readConfig, saveConfig, DEFAULTS, resolvePendingPath, restartRoot } from './lib/config.mjs';
-import { appendFileSync, readFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync, copyFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, statSync, readdirSync, copyFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -10,7 +10,7 @@ import {
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
   listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy,
 } from './lib/pending.mjs';
-import { usageReport } from './lib/usage.mjs';
+import { usageReport, pendingCosts } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
 import { loadPriceBook } from './lib/pricing.mjs';
 
@@ -491,6 +491,27 @@ function registerScriptConfigRoute(ctx) {
 
 // 0.9.8：用量估算接口。面板靠它把「每轮估算」从固定值换成会话日志里的真实用量。
 // 读的是最近写过的那份 session.v4.jsonl.zstd（单机单用户 = 当前会话），结果缓存 30 秒，别每次刷新都解压 4MB。
+// 0.10.3：接续记录里写上「本轮消耗的 token」，供跨会话重新估计用。
+function attachRoundUsage(rec, sessionId) {
+  try {
+    if (!rec || !rec.path) return;
+    const cfg = readConfig();
+    const ur = usageReport(cfg, sessionId);
+    const rs = (ur && ur.rounds) ? ur.rounds : [];
+    const last = rs.length ? rs[rs.length - 1] : null;
+    if (!last) return;
+    rec.usage = {
+      input: Number(last.input) || 0,
+      cacheRead: Number(last.cacheRead) || 0,
+      output: Number(last.output) || 0,
+      model: ur.model || '',
+      peak: !!last.peak,
+      at: Number(last.time) || Date.now(),
+    };
+    writeFileSync(rec.path, JSON.stringify(rec, null, 2), 'utf8');
+  } catch (e) { log('接续记录附 token 用量失败：' + ((e && e.message) || e)); }
+}
+
 function registerUsageRoute(ctx) {
   const ROUTE_PATH = '/dsh-restart/usage';
   let cache = { at: 0, key: '', data: null };
@@ -551,6 +572,46 @@ function registerUsageRoute(ctx) {
     } catch (e) { log('取 webServer 出错（usage）：' + (e && e.message ? e.message : e)); }
     if (n < 20) setTimeout(() => attempt(n + 1), 1500);
     else log('用量估算接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
+// 0.10.3：重新估计。跨会话按时间抓接续文件里记下的 token 用量，逐条折算并返回计算过程。
+function registerReestimateRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/reestimate';
+  const handler = async (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
+    const cfg = readConfig();
+    let book = null;
+    try { const pb = await loadPriceBook(); if (pb && pb.ok) book = pb.book; } catch {}
+    let r;
+    try { r = pendingCosts(cfg, book); } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+    log('重新估计：' + (r && r.ok ? ('抓到的轮数=' + r.count + '，合计 ' + r.totalYuan.toFixed(3) + ' 元') : ('失败 ' + ((r && r.why) || ''))));
+    send(r && r.ok ? 200 : 500, r);
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册重新估计接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册重新估计接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（reestimate）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('重新估计接口放弃注册：webServer 一直不可用');
   };
   attempt(0);
 }
@@ -804,6 +865,7 @@ export function apply(ctx) {
   registerScriptConfigRoute(ctx);
   registerUsageRoute(ctx);
   registerBudgetRoute(ctx);
+  registerReestimateRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
@@ -883,6 +945,7 @@ export function apply(ctx) {
       let rec; let w;
       try { rec = writePending({ pending: finalPending, reason, cwd, sessionId: ctxInfo.sessionId }); }
       catch (e) { return '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）'; }
+      attachRoundUsage(rec, ctxInfo.sessionId);
       try {
         const sameCwd = listHot().filter((r) => String(r.cwd || '').toLowerCase() === cwd.toLowerCase());
         w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
