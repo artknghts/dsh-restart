@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import {
   writePending, readPending, clearPending,
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
-  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy,
+  listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy, ensureDirs,
 } from './lib/pending.mjs';
 import { usageReport, pendingCosts } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
@@ -347,6 +347,7 @@ function registerConfigRoute(ctx) {
       const r = body && body.reset === true ? saveConfig(DEFAULTS) : saveConfig(body);
       log('设置面板保存配置：ok=' + r.ok + (r.ok ? '，文件=' + r.config.configPath : '，错误=' + r.error));
       if (!r.ok) return send(400, { error: r.error });
+      try { ensureDirs(); } catch {}
       return send(200, { ok: true, config: r.config, path: r.config.configPath });
     });
     return undefined;
@@ -372,7 +373,7 @@ function registerConfigRoute(ctx) {
 // 生成脚本版：把插件自带的 scripts/* 同步到 $DSH_HOME\restart-dsh\scripts\。
 // 脚本版和插件版读同一份 config.json、用同一个 pending 目录，所以两边记录互相看得见。
 // 每次 apply 都同步一次（插件升级后脚本版跟着升级）；面板按钮会强制再写一遍。
-function syncScripts() {
+function syncScripts(only) {
   const src = join(here, 'scripts');
   const dst = join(restartRoot(), 'scripts');
   try { mkdirSync(dst, { recursive: true }); } catch {}
@@ -380,6 +381,7 @@ function syncScripts() {
   let names = [];
   try { names = readdirSync(src); } catch { return { ok: false, dir: dst, copied, why: '插件包里没有 scripts 目录' }; }
   for (const name of names) {
+    if (only && name !== only) continue;
     const from = join(src, name);
     try {
       if (!statSync(from).isFile()) continue;
@@ -387,6 +389,7 @@ function syncScripts() {
       copied.push(name);
     } catch (e) { log('同步脚本版失败 ' + name + '：' + (e && e.message ? e.message : e)); }
   }
+  if (only && !copied.length) return { ok: false, dir: dst, copied, why: '插件包里没有这个脚本：' + only };
   return { ok: true, dir: dst, copied };
 }
 
@@ -403,10 +406,18 @@ function registerScriptRoute(ctx) {
     if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
     const method = String((req && req.method) || 'GET').toUpperCase();
     if (method !== 'POST') return send(405, { error: 'method not allowed' });
-    const r = syncScripts();
-    if (!r.ok) return send(500, r);
-    log('生成脚本版：' + r.dir + '（' + r.copied.length + ' 个文件）');
-    return send(200, { ok: true, dir: r.dir, files: r.copied });
+    let raw = '';
+    req.on('data', (b) => { if (raw.length < 4096) raw += b.toString('utf8'); });
+    req.on('end', () => {
+      let body = {};
+      try { body = raw ? JSON.parse(raw) : {}; } catch {}
+      const only = body && typeof body.file === 'string' && body.file.trim() ? body.file.trim() : '';
+      if (only && !/^[A-Za-z0-9._-]+\.(ps1|cmd|bat|mjs|js)$/.test(only)) return send(400, { ok: false, why: '文件名不合法' });
+      const r = syncScripts(only || undefined);
+      if (!r.ok) return send(500, r);
+      log((only ? '更新脚本：' : '生成脚本版：') + r.dir + '（' + r.copied.length + ' 个文件）');
+      return send(200, { ok: true, dir: r.dir, files: r.copied });
+    });
   };
   const attempt = (n) => {
     let ws;
@@ -420,6 +431,41 @@ function registerScriptRoute(ctx) {
       } catch (e) { log('生成脚本版接口注册失败：' + (e && e.message ? e.message : e)); return; }
     }
     if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('生成脚本版接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
+// 0.10.7：「更新」按钮先列 restart-dsh\scripts 里已有哪些脚本，用户点哪个就重写哪个。
+function registerScriptsListRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/scripts';
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    const dir = join(restartRoot(), 'scripts');
+    let files = [];
+    try {
+      files = readdirSync(dir).filter((n) => /\.(ps1|cmd|bat)$/i.test(n)).sort();
+    } catch {}
+    return send(200, { ok: true, dir, files });
+  };
+  const attempt = (n) => {
+    let ws;
+    try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
+    if (ws && typeof ws.register === 'function') {
+      const route = { kind: 'exact', path: ROUTE_PATH, handler };
+      try {
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+        log('已注册脚本列表接口 ' + ROUTE_PATH);
+        return;
+      } catch (e) { log('脚本列表接口注册失败：' + (e && e.message ? e.message : e)); return; }
+    }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('脚本列表接口放弃注册：webServer 一直不可用');
   };
   attempt(0);
 }
@@ -877,6 +923,7 @@ export function apply(ctx) {
   registerBalanceRoute(ctx);
   registerUpdateRoute(ctx);
   registerScriptRoute(ctx);
+  registerScriptsListRoute(ctx);
   registerScriptConfigRoute(ctx);
   registerUsageRoute(ctx);
   registerBudgetRoute(ctx);
@@ -896,6 +943,7 @@ export function apply(ctx) {
     // 0.9.0：先把老的单文件记录迁进 hot/，再清过期冷备、把超时热备搬进冷备，
     // 最后按工作区把仍热着的接续分别注入各自的 AGENTS.md（多会话不会互相覆盖）。
     migrateLegacy();
+    ensureDirs();
     const cold = purgeCold();
     if (!cold.skipped && cold.removed > 0) log('冷备清理：删掉 ' + cold.removed + ' 条超期记录');
     const moved = promoteExpired();

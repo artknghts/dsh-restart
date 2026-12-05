@@ -38,9 +38,9 @@ ok('usageReport 3 轮', rep.avg && rep.avg.rounds === 3, 'rounds=' + (rep.avg &&
 ok('usageReport 给出每轮元数', rep.avgYuan > 0, 'avgYuan=' + rep.avgYuan);
 ok('usageReport 标记已填单价', rep.priceSet === true);
 
-// 7. 手动模式没填价时 priceSet=false、avgYuan=0，但 token 仍在
+// 7. 0.10.7：DeepSeek 模型永远走官方表，手填的 0 价不再把它压成 priceSet=false
 const rep0 = usageReport({ usageRounds: 3, pricingMode: 'manual', peakInputPerM: 0, peakCacheReadPerM: 0, peakOutputPerM: 0, offPeakInputPerM: 0, offPeakCacheReadPerM: 0, offPeakOutputPerM: 0 });
-ok('无单价 priceSet=false', rep0.priceSet === false && rep0.avgYuan === 0);
+ok('手填 0 价不压 DeepSeek 官方价（0.10.7）', rep0.priceSet === true && rep0.avgYuan > 0);
 ok('无单价仍给 token', rep0.avg && rep0.avg.total > 0);
 
 // 8. 配置：默认带新字段，能存能读（用临时 DSH_HOME）
