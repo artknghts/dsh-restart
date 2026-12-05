@@ -222,7 +222,7 @@ function registerConfigRoute(ctx) {
     const method = String((req && req.method) || 'GET').toUpperCase();
     if (method === 'GET') {
       const cfg = readConfig();
-      return send(200, { config: cfg, path: cfg.configPath, configExists: cfg.configExists });
+      return send(200, { config: cfg, path: cfg.configPath, configExists: cfg.configExists, version: pluginVersion() });
     }
     if (method !== 'POST') return send(405, { error: 'method not allowed' });
     let raw = '';
@@ -365,12 +365,93 @@ function registerBalanceRoute(ctx) {
 }
 
 
+// ── 0.9.0：检查更新。只读 GitHub 的 releases/latest，和本机 package.json 里的版本比。
+// 不做任何下载/安装——外行点一下只想得到一句「有没有新版、去哪下」。
+function versionParts(v) {
+  return String(v || '').replace(/^v/i, '').trim().split(/[.\-+]/).map((x) => {
+    const n = parseInt(x, 10);
+    return Number.isFinite(n) ? n : 0;
+  });
+}
+function cmpVersion(a, b) {
+  const x = versionParts(a);
+  const y = versionParts(b);
+  const len = Math.max(x.length, y.length);
+  for (let i = 0; i < len; i += 1) {
+    const d = (x[i] || 0) - (y[i] || 0);
+    if (d !== 0) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+async function fetchLatestRelease() {
+  try {
+    const res = await fetch('https://api.github.com/repos/artknghts/dsh-restart/releases/latest', {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-restart-plugin' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return { ok: false, why: 'HTTP ' + res.status + (res.status === 404 ? '（仓库还没发过 release）' : '') };
+    const data = await res.json();
+    const tag = String((data && (data.tag_name || data.name)) || '').replace(/^v/i, '').trim();
+    if (!tag) return { ok: false, why: '返回里没有 tag_name' };
+    return {
+      ok: true,
+      latest: tag,
+      url: (data && data.html_url) || 'https://github.com/artknghts/dsh-restart/releases',
+      publishedAt: (data && data.published_at) || '',
+    };
+  } catch (e) {
+    return { ok: false, why: String(e && e.message ? e.message : e) };
+  }
+}
+
+function registerUpdateRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/check-update';
+  const handler = async (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    const method = String((req && req.method) || 'GET').toUpperCase();
+    if (method !== 'GET') return send(405, { error: 'method not allowed' });
+    const current = pluginVersion();
+    const r = await fetchLatestRelease();
+    if (!r.ok) {
+      log('检查更新失败：' + r.why);
+      return send(200, { ok: false, why: r.why, current });
+    }
+    const diff = cmpVersion(r.latest, current);
+    const out = { ok: true, current, latest: r.latest, hasUpdate: diff > 0, behind: diff < 0, url: r.url, publishedAt: r.publishedAt };
+    log('检查更新：当前 ' + current + '，最新 ' + r.latest + '，hasUpdate=' + out.hasUpdate);
+    return send(200, out);
+  };
+  const attempt = (n) => {
+    let ws;
+    try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
+    if (ws && typeof ws.register === 'function') {
+      const route = { kind: 'exact', path: ROUTE_PATH, handler };
+      try {
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+        log('已注册检查更新接口 ' + ROUTE_PATH);
+        return;
+      } catch (e) { log('检查更新接口注册失败：' + (e && e.message ? e.message : e)); return; }
+    }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('检查更新接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 export function apply(ctx) {
   // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
   registerPendingRoute(ctx);
   registerConfigRoute(ctx);
   registerOpenDirRoute(ctx);
   registerBalanceRoute(ctx);
+  registerUpdateRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); mkdirSync(join(restartRoot(), 'scripts'), { recursive: true }); } catch {}
   [2000, 8000, 20000, 60000].forEach((ms) => setTimeout(() => { if (!liveBalance || !liveBalance.ok) refreshLiveBalance(ctx); }, ms));
   if (liveTimer) clearInterval(liveTimer);
