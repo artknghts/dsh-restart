@@ -125,8 +125,10 @@ export function defineToolCompat(options) {
     description,
     parameters: parametersToJsonSchema(parameters ?? {}),
     output: {
-      // 2026-12-05 A/B：宿主可见的 read_url 用的是 object schema；我们原来是 string。先对齐成 object。
-      schema: { type: 'object', additionalProperties: true },
+      // 按调用方声明的 output.schema 编译。2026-12-05 的 0.8.6 A/B 曾把它硬编码成 object，
+      // 而三个工具的 execute 都返回字符串，结果每次调用都报 `invalid output: "value" must be an object`；
+      // 且 output.schema 根本不影响模型侧可见性（宿主只投影 name/description/parameters/deferLoading）。已回退。
+      schema: outputSchemaToJsonSchema(output.schema ?? {}),
       render: output.render,
       ...(typeof output.presentationMeta === 'function' ? { presentationMeta: output.presentationMeta } : {}),
     },

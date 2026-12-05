@@ -278,6 +278,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **0.8.8**：回退 0.8.6 的 `output.schema` A/B——把三个工具的 output schema 硬编码成 `object` 会让每次调用都报 `invalid output: "value" must be an object`（`define-tool.js` 现在按调用方声明的 schema 编译）。顺带查清：**output schema 不影响模型侧工具可见性**，宿主只向模型投影 `name / description / parameters / deferLoading`。
 - **0.6.1**：「默认值回填」改名「固定文本回填」，注释不再有歧义；谷时口径改成与 `dsh-bili-scroll` 一致（工作日 09-12、14-18 为峰，其余与周末为谷）；设置页新增「打开接续文件夹」按钮；「重读」改叫「重新读取」并加说明。
 - **0.8.0**：目录收敛到 `$DSH_HOME\restart-dsh\`（`config.json` + `pending\` + `scripts\`，旧的 `$DSH_HOME\dsh-restart.config.json` 首次读取时自动迁移）；余额改为启动时与每 10 分钟自动读取（面板不再手填），低于阈值就不自动发送；设置面板底部只留一个「文件目录」按钮。
 - **0.7.0**：谷时拆成「中午谷时」和「夜间谷时」两个开关（与 `dsh-bili-scroll` 一致）；面板上余额可以直接点「读取」从 DeepSeek 官方接口取（API key 优先、账号服务兜底），读不到还可以手填；面板底部那行路径改成按钮，一点就打开配置文件所在目录；`restoreDraft` 的注释按你的要求只留一句「不回填也会读取未超时的接续文件」。
