@@ -132,7 +132,7 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
 | `priceCacheReadPerM` | 0 | 缓存命中输入的单价，元/百万 token。**0.9.8 起** |
 | `priceOutputPerM` | 0 | 输出单价，元/百万 token。**0.9.8 起** |
 | `balanceYuan` | 0 | 当前余额（元）。**0.7.0 起**面板上可以点「读取」自动取（先走 API key，再走账号服务），读不到仍可手填。 |
-| `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 <= 阈值就停自动发送，0 = 关。**0.6.0 起** |
+| `lowBalanceStopYuan` | 0 | 低余额停止阈值（元）：余额 ≤ 阈值就停自动发送，0 = 关。**0.6.0 起** |
 | `loopGuardLevel` | `standard` | 自动发送的防循环档：`loose` 宽松（60 分钟最多 4 次、同内容 6 小时）/ `standard` 标准（30 分钟 2 次、12 小时）/ `strict` 严格（15 分钟 1 次、24 小时）。**0.9.9 起** |
 | `exePath` | 见默认 | 拉起的可执行文件；装在别处改这里，不必再改 `relaunch.ps1` |
 | `pendingPath` | 空 | 接续记录放哪（目录）；空 = `$DSH_HOME\restart-dsh\pending`，相对路径按 `$DSH_HOME` 解析。**0.9.0 起按会话分文件**：热备在 `pending\hot\`，冷备在 `pending\cold\`，旧的单文件 `restart-pending.json` 会自动迁进 `hot\` |
