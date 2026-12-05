@@ -1,6 +1,6 @@
 ﻿# 配置读取：$DSH_HOME\restart-dsh\config.json。脚本版用户手改这个文件即可调整节奏。
 function Get-DshRestartConfig {
-  $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+  $home_ = if ($env:DSH_HOME) { $env:DSH_HOME } elseif (Test-Path 'D:\.dsh\profiles') { 'D:\.dsh' } else { Join-Path $env:USERPROFILE '.dsh' }
   $path = Join-Path (Join-Path $home_ 'restart-dsh') 'config.json'
   $c = [ordered]@{
     preDelaySec      = 10

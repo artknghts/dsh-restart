@@ -12,7 +12,7 @@ if ($DelaySeconds -lt 0) { $DelaySeconds = $cfg.preDelaySec }
 if ($RelaunchDelay -lt 0) { $RelaunchDelay = $cfg.relaunchDelaySec }
 if ($GracefulWait -lt 0) { $GracefulWait = $cfg.gracefulWaitSec }
 
-$home_ = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+$home_ = if ($env:DSH_HOME) { $env:DSH_HOME } elseif (Test-Path 'D:\.dsh\profiles') { 'D:\.dsh' } else { Join-Path $env:USERPROFILE '.dsh' }
 $log = Join-Path $home_ 'restart-dsh.log'
 function Say([string]$m) { "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  $m" | Add-Content -Path $log -Encoding UTF8 }
 $name = 'DeepSeek Harness'
