@@ -15,8 +15,8 @@ const readme = fs.readFileSync('README.md', 'utf8');
 let pass = 0, fail = 0;
 const ok = (n, cond) => { cond ? (pass++, console.log('  PASS  ' + n)) : (fail++, console.log('  FAIL  ' + n)); };
 
-ok('版本 1.0.1', pkg.version === '1.0.1');
-ok('client VERSION 1.0.1', c.includes('var VERSION = "1.0.1"'));
+ok('版本 1.x', /^1\.\d+\.\d+$/.test(pkg.version));
+ok('client VERSION 与 package.json 一致', c.includes('var VERSION = "' + pkg.version + '"'));
 
 const iNav = c.indexOf('if (/zh/i.test(nav)) return "zh";');
 const iHtml = c.indexOf('documentElement.getAttribute("lang")');
@@ -33,11 +33,14 @@ try {
 } catch { ok('live uiLang 已回 auto（无 live 配置，跳过）', true); }
 
 
-// 0.10.13: 兜底在会话日志失效时改用最新的日志
+// 1.1.0: 兜底只读武装会话自己的日志（不再看「最新的日志」，免得串到别的会话）+ 状态机在 lib/ticket.mjs
 const idx = fs.readFileSync("index.js", "utf8");
-ok("index.js 使用 newestSessionLog", /newestSessionLog/.test(idx));
-ok("有日志过旧判断", /statSync\(useLog\)\.mtimeMs < a\.at - 60000/.test(idx));
-ok("选中日志回写 a.logPath", /a\.logPath = useLog;/.test(idx));
+const tk = fs.readFileSync("lib/ticket.mjs", "utf8");
+ok("1.1.0: index.js 不再引用 newestSessionLog", !/newestSessionLog/.test(idx));
+ok("1.1.0: ticket.mjs 只按 findLog(a.sessionId) 找本会话日志、不用 newestSessionLog", /findLog\(a\.sessionId\)/.test(tk) && !/newestSessionLog/.test(tk));
+ok("1.1.0: 兜底核对 finalOutputAfter(file, a.roundAt)", /finalOutputAfter\(file, a\.roundAt\)/.test(tk));
+ok("1.1.0: index.js 把三类事件接到 ticket", /ticket\.onTurnStopping\(payload\)/.test(idx) && /ticket\.onStatus\(payload\)/.test(idx) && /ticket\.onDisposed\(\)/.test(idx));
+ok("1.1.0: index.js 预注册阶段计时/草稿心跳接口", /registerStageRoute\(ctx\)/.test(idx));
 
 ok("pending.mjs 导出 pendingRoot", /export function pendingRoot\(/.test(fs.readFileSync("lib/pending.mjs", "utf8")));
 ok("打开目录用实际接续目录", /ensureDirs\(\); dir = pendingRoot\(\)/.test(fs.readFileSync("index.js", "utf8")));

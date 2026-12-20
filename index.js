@@ -11,10 +11,13 @@ import {
   ensureAgentsBlock, removeAgentsBlock, describe, dshHome,
   listHot, listCold, describeColdList, promoteExpired, purgeCold, clearCold, migrateLegacy, ensureDirs, pendingRoot,
 } from './lib/pending.mjs';
-import { usageReport, pendingCosts, newestSessionLog } from './lib/usage.mjs';
+import { usageReport, pendingCosts } from './lib/usage.mjs';
 import { budgetReport } from './lib/budget.mjs';
 import { loadPriceBook } from './lib/pricing.mjs';
-import { finalOutputAfter } from './lib/final-output.mjs';
+import {
+  createTicketController, beginCycle, readCycle, recordStage, recordFailure,
+  cycleSummary, unfinishedToolCalls,
+} from './lib/ticket.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -67,10 +70,7 @@ function execContext(exec) {
 //   · turn/end；
 //   · 或 assistant/message 的内容里只有 text、没有 tool-call（这就是本回合的收尾消息）。
 // 读不到日志（没有 sessionId / 拿不到 zstd）就退回只等 turn-stopping，绝不盲杀。
-const FALLBACK_FIRST_MS = 20 * 1000;
-const FALLBACK_INTERVAL_MS = 5 * 1000;
-const FALLBACK_MAX_MS = 10 * 60 * 1000;
-
+// 1.1.0：兜底/跨会话保活/开火前体检/阶段计时的状态机在 lib/ticket.mjs，这里只留会话日志查找。
 function findSessionLog(sessionId) {
   if (!sessionId) return '';
   const root = join(dshHome(), 'sessions');
@@ -126,14 +126,86 @@ function refreshLiveBalance(ctx) {
   })();
 }
 
-let armed = null;
-let armTimer = null;
+let hostCtx = null;
+let ticket = null;
+let warnedAgents = false;
+let clientDraft = { len: 0, preview: '', at: 0 };
+const DRAFT_FRESH_MS = 10000;
 
 function log(m) {
   try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {}
 }
 
-function spawnRestart(delaySeconds, reason) {
+// 阶段计时：记进 last-cycle.json，并写一行带「距触发 +Xs」的日志
+function logStage(name, at = Date.now()) {
+  const c = recordStage(name, at);
+  if (c) {
+    const base = Number(c.stages && c.stages.trigger) || at;
+    log('阶段计时：' + name + ' @ ' + new Date(at).toISOString() + '（距触发 +' + ((at - base) / 1000).toFixed(1) + 's）');
+  }
+  return c;
+}
+
+// 跨会话保活：读宿主 agents 服务（idle / running 两类），拿不到就返回 null（只按本会话回合结束开火）
+function dshAgents() {
+  let svc = null;
+  try { svc = hostCtx && hostCtx.get ? hostCtx.get('agents') : null; } catch {}
+  if (!svc || typeof svc.list !== 'function') {
+    if (!warnedAgents) { warnedAgents = true; log('取不到 agents 服务，跨会话保活暂不可用（只按本会话回合结束开火）。'); }
+    return null;
+  }
+  warnedAgents = false;
+  try {
+    return svc.list().map((x) => ({ id: x && x.id, status: x && x.status }));
+  } catch (e) { log('agents.list() 出错：' + (e && e.message ? e.message : e)); return null; }
+}
+
+// 宿主进程（本插件所在的进程）的直接子进程；查不到返回 null
+function listHostChildren() {
+  try {
+    const ps = '$p=[int]$env:DSH_RESTART_PPID; Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" | Where-Object { $_.ProcessId -ne $PID } | Select-Object ProcessId,Name | ConvertTo-Json -Compress';
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+      env: Object.assign({}, process.env, { DSH_RESTART_PPID: String(process.pid) }),
+      encoding: 'utf8', timeout: 8000, windowsHide: true,
+    });
+    const raw = String(r && r.stdout ? r.stdout : '').trim();
+    if (!raw) return [];
+    let arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) arr = [arr];
+    return arr.map((x) => ({ pid: Number(x && x.ProcessId), name: String((x && x.Name) || '') }));
+  } catch { return null; }
+}
+
+// 开火前体检：①本会话这次武装之后还有没有没等到结果的工具调用 ②输入框里有没有没发出去的草稿 ③签票后有没有新冒出来的子进程
+function preCloseHealth(a) {
+  const items = [];
+  let file = a.logPath || '';
+  if (!file) { try { file = findSessionLog(a.sessionId) || ''; } catch {} }
+  const calls = file ? unfinishedToolCalls(file, a.roundAt || a.at) : [];
+  if (calls.length > 0) items.push({ kind: 'tools', ok: false, detail: calls.length + ' 个工具调用还没等到结果：' + calls.map((c) => (c.name || '?') + '#' + c.id).join('，') });
+  else items.push({ kind: 'tools', ok: true, detail: '没有未完成的工具调用' });
+
+  const draftFresh = clientDraft.at > 0 && (Date.now() - clientDraft.at) < DRAFT_FRESH_MS;
+  if (draftFresh && clientDraft.len > 0) items.push({ kind: 'draft', ok: false, detail: '输入框里有没发出去的草稿（' + clientDraft.len + ' 字：' + JSON.stringify(clientDraft.preview) + '）' });
+  else items.push({ kind: 'draft', ok: true, detail: draftFresh ? '输入框没有未发送草稿' : '草稿状态未知（客户端没有上报）' });
+
+  const base = Array.isArray(a.childrenAtArm) ? a.childrenAtArm : null;
+  if (base === null) items.push({ kind: 'children', ok: true, detail: '签票时没取到子进程基线，跳过这一项' });
+  else {
+    const cur = listHostChildren();
+    if (cur === null) items.push({ kind: 'children', ok: true, detail: '子进程列表查不到，跳过这一项' });
+    else {
+      const baseSet = new Set(base.map((x) => Number(x && typeof x === 'object' ? x.pid : x)));
+      const extra = cur.filter((c) => !baseSet.has(c.pid));
+      if (extra.length > 0) items.push({ kind: 'children', ok: false, detail: extra.length + ' 个签票后新起的子进程还在：' + extra.map((c) => c.name + '#' + c.pid).join('，') });
+      else items.push({ kind: 'children', ok: true, detail: '没有签票后新起的残留子进程' });
+    }
+  }
+  const ok = items.every((x) => x.ok);
+  return { ok, items, text: items.map((x) => (x.ok ? '✓' : '✗') + x.detail).join('；') };
+}
+
+function spawnRestart(delaySeconds, reason, meta = {}) {
   const cfg = readConfig();
   if (!Number.isFinite(delaySeconds) || delaySeconds < 0) delaySeconds = cfg.preDelaySec;
   log('配置生效：' + cfg.configPath + '（存在=' + cfg.configExists + '，前摇=' + cfg.preDelaySec + 's，后摇=' + cfg.relaunchDelaySec + 's，体面等待=' + cfg.gracefulWaitSec + 's，restoreDraft=' + cfg.restoreDraft + '，autoSubmit=' + cfg.autoSubmit + '）');
@@ -143,14 +215,22 @@ function spawnRestart(delaySeconds, reason) {
   // 改成 detached 的 cmd.exe 代启：cmd 会脱离宿主 job 存活，等 powershell 跑完再退出。
   const safeReason = String(reason).replace(/"/g, "'");
   // 2026-12-05：带上工作票标记，脚本据此在日志里区分「工具触发」与「手工跑脚本」
-  const ticket = 'restart_dsh@' + new Date().toISOString();
-  log('工作票标记：' + ticket);
+  const t = 'restart_dsh@' + new Date().toISOString();
+  log('工作票标记：' + t);
+  // 阶段计时落盘：触发这一刻起算（后面 restart.ps1 / relaunch.ps1 / 新进程 / 客户端半都往这个文件里记）
+  try {
+    beginCycle({
+      id: t, reason, sessionId: meta.sessionId || '', pendingId: meta.pendingId || '',
+      armedAt: meta.at || 0, triggerAt: Date.now(), health: meta.health || null,
+    });
+    log('阶段计时已开卷：' + join(restartRoot(), 'last-cycle.json'));
+  } catch (e) { log('写阶段计时文件失败：' + (e && e.message ? e.message : e)); }
   const child = spawn(
     'cmd.exe',
     ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
      '-DelaySeconds', String(delaySeconds), '-RelaunchDelay', String(cfg.relaunchDelaySec), '-GracefulWait', String(cfg.gracefulWaitSec),
      '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
-     '-FromTicket', ticket],
+     '-FromTicket', t],
     { detached: true, stdio: 'ignore', windowsHide: true },
   );
   child.on('error', (e) => log('spawn 出错：' + (e && e.message ? e.message : e)));
@@ -159,11 +239,10 @@ function spawnRestart(delaySeconds, reason) {
   log('spawn 成功，子进程 pid=' + child.pid);
 }
 
-function fire(reason, via, delaySeconds = -1) {
-  if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+function fire(reason, via, delaySeconds = -1, meta = {}) {
   try {
     log('触发重启（' + via + '），原因=' + JSON.stringify(reason));
-    spawnRestart(delaySeconds, reason);
+    spawnRestart(delaySeconds, reason, meta || {});
   } catch (err) {
     log('拉起重启脚本失败：' + (err && err.message ? err.message : err));
   }
@@ -219,7 +298,7 @@ function registerPendingRoute(ctx) {
       offPeakOutputPerM: cfg.offPeakOutputPerM,
       hasPending: !!rec,
       pendingId: rec ? rec.id : null,
-      restartArmed: armed !== null,
+      restartArmed: !!(ticket && ticket.isArmed()),
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
       reason: rec ? rec.reason : null,
@@ -247,6 +326,7 @@ function registerPendingRoute(ctx) {
           const had = removed.length > 0;
           const r = removeAgentsBlock((removed[0] && removed[0].cwd) || (rec && rec.cwd) || process.cwd());
           log('客户端已消费接续记录：id=' + ((body && body.id) || (rec && rec.id) || '-') + '，had=' + had + '，AGENTS.md 清理=' + (r.ok ? (r.deleted ? '整文件已删' : '已删标记块') : ('失败：' + r.reason)));
+          if (had) { try { logStage('pendingConsumed'); } catch {} }
           return send(200, { ok: true, cleared: had });
         }
         return send(200, { ok: true });
@@ -986,7 +1066,96 @@ function registerUpdateRoute(ctx) {
   attempt(0);
 }
 
+// 1.1.0：客户端半的草稿心跳（开火前体检用）与阶段计时（clientBoot / pendingInjected / autoSubmitted）
+function registerStageRoute(ctx) {
+  const tryReg = (path, handler, label) => {
+    const attempt = (n) => {
+      try {
+        const ws = ctx.get && ctx.get('webServer');
+        if (ws && typeof ws.register === 'function') {
+          const route = { kind: 'exact', path, handler };
+          try {
+            if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
+            log('已注册' + label + ' ' + path);
+            return;
+          } catch (e) { log('注册' + label + '失败：' + (e && e.message ? e.message : e)); return; }
+        }
+      } catch (e) { log('取 webServer 出错（' + label + '）：' + (e && e.message ? e.message : e)); }
+      if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log(label + '放弃注册：webServer 一直不可用');
+    };
+    attempt(0);
+  };
+  const send = (res, code, obj) => {
+    try { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); } catch {}
+  };
+  const guard = (req, res) => {
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) { send(res, 403, { error: 'origin not allowed' }); return false; }
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'POST') { send(res, 405, { error: 'method not allowed' }); return false; }
+    return true;
+  };
+  const readJson = (req, res, cb) => {
+    let raw = '';
+    req.on('data', (c) => { if (raw.length < 4096) raw += c; });
+    req.on('end', () => { let b = {}; try { b = JSON.parse(raw || '{}'); } catch {} cb(b); });
+  };
+  tryReg('/dsh-restart/draft', (req, res) => {
+    if (!guard(req, res)) return;
+    readJson(req, res, (b) => {
+      const len = Number(b && b.len) || 0;
+      const preview = String((b && b.preview) || '').slice(0, 60);
+      clientDraft = { len, preview, at: Date.now() };
+      send(res, 200, { ok: true });
+    });
+  }, '草稿心跳接口');
+  tryReg('/dsh-restart/stage', (req, res) => {
+    if (!guard(req, res)) return;
+    readJson(req, res, (b) => {
+      const name = String((b && b.stage) || '');
+      if (!/^(clientBoot|pendingInjected|autoSubmitted)$/.test(name)) return send(res, 400, { ok: false, error: 'unknown stage' });
+      const c = logStage(name, Date.now());
+      if (c) { try { log(cycleSummary(c)); } catch {} }
+      send(res, 200, { ok: true });
+    });
+  }, '阶段计时接口');
+}
+
 export function apply(ctx) {
+  hostCtx = ctx;
+  ticket = createTicketController({
+    log,
+    fire: (reason, via, delaySeconds, meta) => fire(reason, via, delaySeconds, meta),
+    getAgents: dshAgents,
+    checkHealth: preCloseHealth,
+    findLog: findSessionLog,
+  });
+  // 1.1.0：阶段计时 / 失败分支：上一次重启如果开了卷但这次 apply 还没记过，就补记 apply 并汇总;90 秒后核对 pending 有没有被领走
+  try {
+    const c = readCycle();
+    if (c && c.stages && Number.isFinite(Number(c.stages.trigger)) && !Number.isFinite(Number(c.stages.apply))) {
+      logStage('apply');
+      const c2 = readCycle() || c;
+      log('上次重启阶段计时汇总 ' + cycleSummary(c2) + '（id=' + (c2.id || '?') + '）');
+      const fails = Array.isArray(c2.failures) ? c2.failures : [];
+      for (const f of fails) log('⚠ 上次重启的失败分支：[' + (f && f.stage ? f.stage : '?') + '] ' + (f && f.why ? f.why : ''));
+      const fresh = Date.now() - Number(c2.startedAt || 0) < 10 * 60 * 1000;
+      if (fresh && c2.pendingId) {
+        const pid = String(c2.pendingId);
+        const wt = setTimeout(() => {
+          try {
+            const still = listHot().some((r) => String(r.id) === pid);
+            if (still) {
+              recordFailure('pending', '重启后 90 秒接续仍未被消费（仍在热备），内容没丢：AGENTS.md 已注入');
+              log('接续记录 ' + pid + ' 重启后 90 秒仍未被客户端领取（还在热备）：可能回填档为 off / 输入框里有字 / 客户端没起来。内容没丢：AGENTS.md 已注入，pending_read 可读、pending_clear 可清。');
+            } else {
+              log('接续记录 ' + pid + ' 已被领取（重启后 90 秒核对）。');
+            }
+          } catch (e) { log('接续领取核对出错：' + (e && e.message ? e.message : e)); }
+        }, 90000);
+        if (wt.unref) wt.unref();
+      }
+    }
+  } catch (e) { log('启动阶段计时/失败分支检查出错：' + (e && e.message ? e.message : e)); }
   // 0.4.0：给客户端半开一个同源只读接口（读接续 / 消费后清理）
   registerPendingRoute(ctx);
   registerConfigRoute(ctx);
@@ -1000,6 +1169,7 @@ export function apply(ctx) {
   registerUsageRoute(ctx);
   registerBudgetRoute(ctx);
   registerReestimateRoute(ctx);
+  registerStageRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
@@ -1035,19 +1205,24 @@ export function apply(ctx) {
     process.stderr.write('[dsh-restart] 启动检查待执行失败：' + (err && err.message ? err.message : err) + '\n');
   }
 
-  ctx.on('agent/turn-stopping', () => {
-    log('turn-stopping 到达；armed=' + (armed ? 'yes' : 'no'));
-    if (!armed) return;
-    const a = armed;
-    armed = null;
-    fire(a.reason, 'turn-stopping 钩子');
+  // 1.1.0：跨会话保活 + 开火前体检的状态机。只认武装会话自己的 turn-stopping / 输出落盘，别的会话只用来判断「是不是还在跑」。
+  ctx.on('agent/turn-stopping', (payload) => {
+    try { ticket.onTurnStopping(payload); } catch (e) { log('turn-stopping 处理出错：' + (e && e.message ? e.message : e)); }
+  });
+  ctx.on('agent/status', (payload) => {
+    try { ticket.onStatus(payload); } catch (e) { log('agent/status 处理出错：' + (e && e.message ? e.message : e)); }
+  });
+  ctx.on('agent/disposed', () => {
+    try { ticket.onDisposed(); } catch (e) { log('agent/disposed 处理出错：' + (e && e.message ? e.message : e)); }
   });
 
   reg(defineToolCompat({
     name: 'restart_dsh',
     description:
-      '在本回合【结束时】重启 DSH：调用只做武装，等 agent/turn-stopping 后 10 秒才关进程、再过 20 秒拉起新实例，回复能正常发出。'
-      + '兜底也保留：钩子没来时 20 秒后核对「本回合的最终输出是否已落盘」（读会话日志里的 turn/end 或收尾 assistant 消息），确认落盘才动手；没落盘就每 5 秒再看，最多 10 分钟，等不到只撤武装、不杀进程。'
+      '在本回合【结束时】重启 DSH：调用只做武装，等本会话 agent/turn-stopping 后 10 秒才关进程、再过 20 秒拉起新实例，回复能正常发出。'
+      + '跨会话保活：如果别的会话此刻还在跑回复（agents 服务里状态不是 idle），会等它们空闲再关。'
+      + '开火前体检：本会话还有没等到结果的工具调用 / 输入框里有没发出去的草稿 / 签票后新冒出来的子进程还在，任一命中就暂缓并写日志，不硬关。'
+      + '兜底也保留：钩子没来时 20 秒后核对「本会话的最终输出是否已落盘」（只读武装会话自己的日志，不串别的会话），确认落盘才动手；没落盘就每 5 秒再看，最多 10 分钟，等不到只撤武装、不杀进程。'
       + '调用等价于签一张工作票——三项（dataSaved / outputDone / pendingWritten）必须由你自检后全部签 true；'
       + '某次本来就不需要落盘或不需要接续记录时，照样签 true（判断过、结论是"不需要"，与"没做"不同）。'
       + 'pending 可选：判定需要接续就写清楚；判定不需要就留空，会在记录里写明"本次无需接续"。',
@@ -1086,42 +1261,14 @@ export function apply(ctx) {
         w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
       }
       catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
-      armed = { reason, cwd, at: Date.now(), sessionId: ctxInfo.sessionId, logPath: '' };
-      // 兜底（保留，但不再盲杀）：20 秒后先核对「本回合的最终输出是否已落盘」。
-      // 没落盘就每 5 秒再看一次，直到 10 分钟；到点还没看到就撤武装、只记日志，进程不动。
-      // 这样即使 turn-stopping 钩子因为长回合来得晚，也不会在回复生成到一半时开枪。
-      if (armTimer) clearTimeout(armTimer);
-      const fallbackTick = () => {
-        if (!armed) return;
-        const a = armed;
-                // 武装时记下的会话日志可能已经不再写入（前端另开了一个会话），
-                // 这时改用最近在写的会话日志核对，否则永远等不到 turn/end。
-                let useLog = a.logPath || findSessionLog(a.sessionId);
-                try {
-                  if (!useLog || statSync(useLog).mtimeMs < a.at - 60000) {
-                    const fresh = newestSessionLog();
-                    if (fresh) useLog = fresh;
-                  }
-                } catch (e) { try { const fresh = newestSessionLog(); if (fresh) useLog = fresh; } catch (e2) {} }
-                a.logPath = useLog;
-                const done = finalOutputAfter(a.logPath, a.at);
-        if (done) {
-          armed = null;
-          log('兜底核对通过：本回合最终输出已落盘（' + (a.logPath ? a.logPath : '日志不可读') + '），按兜底触发。');
-          fire(a.reason, '兜底（已核对输出落盘）');
-          return;
-        }
-        if (Date.now() - a.at > FALLBACK_MAX_MS) {
-          armed = null;
-          log('兜底放弃：' + (FALLBACK_MAX_MS / 60000) + ' 分钟内一直没等到最终输出落盘（日志=' + (a.logPath || '找不到') + '），撤掉武装，进程不动。');
-          return;
-        }
-        log('兜底核对：最终输出还没落盘，' + (FALLBACK_INTERVAL_MS / 1000) + ' 秒后再看。');
-        armTimer = setTimeout(fallbackTick, FALLBACK_INTERVAL_MS);
-        if (armTimer.unref) armTimer.unref();
-      };
-      armTimer = setTimeout(fallbackTick, FALLBACK_FIRST_MS);
-      if (armTimer.unref) armTimer.unref();
+      // 1.1.0：武装交给状态机（lib/ticket.mjs）：只认本会话的 turn-stopping / 输出落盘；
+      // 放行前先等别的会话空闲（跨会话保活）+ 开火前体检；钩子没来 20 秒后只读本会话日志核对落盘，最多等 10 分钟。
+      const childrenAtArm = listHostChildren();
+      ticket.arm({
+        reason, cwd, sessionId: ctxInfo.sessionId,
+        pendingId: rec && rec.id ? rec.id : '',
+        childrenAtArm,
+      });
       const now = new Date().toISOString();
       const lines = [
         '工作票已签（' + now + '）',
@@ -1130,7 +1277,7 @@ export function apply(ctx) {
         '  [x] pendingWritten',
         needContinuation ? '接续：已写入 ' + rec.path : '接续：判定无需接续（记录中已注明）',
         w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason),
-        '已武装：turn-stopping 后 10 秒关进程、20 秒后拉起；若钩子没来，20 秒后先核对「最终输出是否已落盘」，确认落盘才动手，最多等 10 分钟，等不到只撤武装不杀进程。反悔请调用 pending_clear。',
+        '已武装：等本会话回合结束（turn-stopping）→ 等其他会话空闲 → 开火前体检（未完成的工具调用 / 输入框未发送草稿 / 签票后新冒出的子进程）→ 10 秒后关进程、20 秒后拉起；若钩子没来，20 秒后只核对本会话日志里「最终输出是否已落盘」，确认落盘才动手，最多等 10 分钟，等不到只撤武装不杀进程。反悔请调用 pending_clear。',
       ];
       if (startupNote) lines.push('（启动提示：' + startupNote + '）');
       return lines.join('\n');
@@ -1180,9 +1327,7 @@ export function apply(ctx) {
     parameters: {},
     output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value === undefined || value === null ? '' : value) }] },
     execute: async (_args = {}, exec) => {
-      const wasArmed = armed !== null;
-      armed = null;
-      if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+      const wasArmed = !!(ticket && ticket.cancel());
       const info = execContext(exec);
       let removed = [];
       try { removed = clearPending({ cwd: info.cwd || undefined }); } catch {}

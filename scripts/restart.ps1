@@ -7,6 +7,7 @@
   [string]$FromTicket = ''   # 工作票标记：插件工具传入；手工跑脚本时为空
 )
 . (Join-Path $PSScriptRoot 'dsh-restart-config.ps1')
+. (Join-Path $PSScriptRoot 'dsh-restart-cycle.ps1')
 $cfg = Get-DshRestartConfig
 if ($DelaySeconds -lt 0) { $DelaySeconds = $cfg.preDelaySec }
 if ($RelaunchDelay -lt 0) { $RelaunchDelay = $cfg.relaunchDelaySec }
@@ -24,12 +25,14 @@ if ([string]::IsNullOrWhiteSpace($FromTicket)) {
 } else {
     Say "工作票标记：$FromTicket"
 }
+[void](Set-DshRestartStage 'scriptStart')
 
-if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; return }
+if (-not $RelaunchScript) { Say '缺少 -RelaunchScript，放弃'; Add-DshRestartFailure 'close' '缺少 -RelaunchScript，放弃'; return }
 
 # 前摇：调用方可能还在流式输出，等够再动手
 if ($DelaySeconds -gt 0) { Say "前摇：等 ${DelaySeconds}s 再关进程"; Start-Sleep -Seconds $DelaySeconds }
 
+[void](Set-DshRestartStage 'closeStart')
 $procs = Get-Process -Name $name -ErrorAction SilentlyContinue
 if ($procs) {
     Say ("请求优雅关闭 " + @($procs).Count + " 个进程")
@@ -43,8 +46,9 @@ if ($procs) {
     }
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline -and (Get-Process -Name $name -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 300 }
-    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Say '仍有进程残留，放弃拉起（避免双实例）'; return }
+    if (Get-Process -Name $name -ErrorAction SilentlyContinue) { Say '仍有进程残留，放弃拉起（避免双实例）'; Add-DshRestartFailure 'exit' '强制结束并等 20 秒后仍有进程残留，放弃拉起（避免双实例）'; return }
 }
+[void](Set-DshRestartStage 'allExited')
 Say '进程已全部退出'
 
 # 后摇：死透了再隔一会儿拉起，别跟残留句柄抢
@@ -53,4 +57,5 @@ $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile 
 $trg = New-ScheduledTaskTrigger -Once -At $when
 Register-ScheduledTask -TaskName 'DshRelaunchOnce' -Action $act -Trigger $trg -Force -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) | Out-Null
 Say ("已登记一次性任务 DshRelaunchOnce，计划 " + $when.ToString('HH:mm:ss') + ' 拉起')
+[void](Set-DshRestartStage 'taskRegistered')
 Say '脚本结束'

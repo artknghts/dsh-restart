@@ -8,8 +8,9 @@ const home = process.env.DSH_HOME
   || (process.env.USERPROFILE ? join(process.env.USERPROFILE, '.dsh') : '');
 const sessions = join(home, 'sessions');
 
+// 找一份「已经收过尾（有最终输出）」的会话日志当样本：最新那份可能正处在回合中途，不能拿它判 since=0。
 function newestLog() {
-  let best = '', bestT = 0;
+  const cands = [];
   let ws = [];
   try { ws = readdirSync(sessions); } catch { return ''; }
   for (const w of ws) {
@@ -20,12 +21,14 @@ function newestLog() {
         const p = join(sessions, w, id, f);
         try {
           const st = statSync(p);
-          if (st.isFile() && st.mtimeMs > bestT) { bestT = st.mtimeMs; best = p; }
+          if (st.isFile()) cands.push({ p, t: st.mtimeMs });
         } catch {}
       }
     }
   }
-  return best;
+  cands.sort((a, b) => b.t - a.t);
+  for (const x of cands) { if (finalOutputAfter(x.p, 0)) return x.p; }
+  return '';
 }
 
 const file = process.argv[2] || newestLog();
