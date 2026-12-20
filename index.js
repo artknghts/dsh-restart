@@ -130,7 +130,10 @@ let hostCtx = null;
 let ticket = null;
 let warnedAgents = false;
 let clientDraft = { len: 0, preview: '', at: 0 };
-const DRAFT_FRESH_MS = 10000;
+// 1.1.2：窗口不在前台时 Electron 会把渲染进程的定时器节流到约 1 分钟一次，
+// 心跳间隔不再是 3 秒；这里从 10 秒放宽到 2 分钟，免得「其实在上报」被当成「没上报」。
+const DRAFT_FRESH_MS = 120000;
+let lastDraftLog = 0;
 
 function log(m) {
   try { appendFileSync(LOG, '[' + new Date().toISOString() + '] ' + m + '\n'); } catch {}
@@ -1104,7 +1107,14 @@ function registerStageRoute(ctx) {
     readJson(req, res, (b) => {
       const len = Number(b && b.len) || 0;
       const preview = String((b && b.preview) || '').slice(0, 60);
-      clientDraft = { len, preview, at: Date.now() };
+      const nowDraft = Date.now();
+      const stateFlip = (clientDraft.len > 0) !== (len > 0);
+      clientDraft = { len, preview, at: nowDraft };
+      // 1.1.2：留痕，好分辨「心跳在上报」和「心跳根本没来」；状态翻转立刻记，平时最多每分钟一行
+      if (stateFlip || nowDraft - lastDraftLog > 60000) {
+        lastDraftLog = nowDraft;
+        try { log('草稿心跳：' + (len > 0 ? ('有 ' + len + ' 字未发送草稿 ' + JSON.stringify(preview)) : '输入框空（没有未发送草稿）')); } catch {}
+      }
       send(res, 200, { ok: true });
     });
   }, '草稿心跳接口');
