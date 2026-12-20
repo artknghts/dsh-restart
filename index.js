@@ -18,6 +18,7 @@ import {
   createTicketController, beginCycle, readCycle, recordStage, recordFailure,
   cycleSummary, unfinishedToolCalls,
 } from './lib/ticket.mjs';
+import { cmpVersion, fetchLatestRelease, runUpdate, RELEASES_URL } from './lib/update.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -989,84 +990,76 @@ function registerBalanceRoute(ctx) {
 }
 
 
-// ── 0.9.0：检查更新。只读 GitHub 的 releases/latest，和本机 package.json 里的版本比。
-// 不做任何下载/安装——外行点一下只想得到一句「有没有新版、去哪下」。
-function versionParts(v) {
-  return String(v || '').replace(/^v/i, '').trim().split(/[.\-+]/).map((x) => {
-    const n = parseInt(x, 10);
-    return Number.isFinite(n) ? n : 0;
-  });
-}
-function cmpVersion(a, b) {
-  const x = versionParts(a);
-  const y = versionParts(b);
-  const len = Math.max(x.length, y.length);
-  for (let i = 0; i < len; i += 1) {
-    const d = (x[i] || 0) - (y[i] || 0);
-    if (d !== 0) return d > 0 ? 1 : -1;
-  }
-  return 0;
-}
-
-async function fetchLatestRelease() {
-  try {
-    const res = await fetch('https://api.github.com/repos/artknghts/dsh-restart/releases/latest', {
-      headers: { accept: 'application/vnd.github+json', 'user-agent': 'dsh-restart-plugin' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) return { ok: false, why: 'HTTP ' + res.status + (res.status === 404 ? '（仓库还没发过 release）' : '') };
-    const data = await res.json();
-    const tag = String((data && (data.tag_name || data.name)) || '').replace(/^v/i, '').trim();
-    if (!tag) return { ok: false, why: '返回里没有 tag_name' };
-    return {
-      ok: true,
-      latest: tag,
-      url: (data && data.html_url) || 'https://github.com/artknghts/dsh-restart/releases',
-      publishedAt: (data && data.published_at) || '',
-    };
-  } catch (e) {
-    return { ok: false, why: String(e && e.message ? e.message : e) };
-  }
-}
-
+// ── 0.9.0：检查更新；1.1.3 起「检查更新」按钮也能真的发起更新。
+// versionParts / cmpVersion / fetchLatestRelease / runUpdate 都在 lib/update.mjs（可单测）。
 function registerUpdateRoute(ctx) {
-  const ROUTE_PATH = '/dsh-restart/check-update';
-  const handler = async (req, res) => {
-    const send = (code, obj) => {
-      try {
-        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify(obj));
-      } catch {}
-    };
-    const origin = req && req.headers ? req.headers.origin : undefined;
-    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
-    const method = String((req && req.method) || 'GET').toUpperCase();
-    if (method !== 'GET') return send(405, { error: 'method not allowed' });
-    const current = pluginVersion();
-    const r = await fetchLatestRelease();
-    if (!r.ok) {
-      log('检查更新失败：' + r.why);
-      return send(200, { ok: false, why: r.why, current });
-    }
-    const diff = cmpVersion(r.latest, current);
-    const out = { ok: true, current, latest: r.latest, hasUpdate: diff > 0, behind: diff < 0, url: r.url, publishedAt: r.publishedAt };
-    log('检查更新：当前 ' + current + '，最新 ' + r.latest + '，hasUpdate=' + out.hasUpdate);
-    return send(200, out);
+  const send = (res, code, obj) => {
+    try {
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(obj));
+    } catch {}
   };
-  const attempt = (n) => {
+  const guard = (req, res, method) => {
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) { send(res, 403, { error: 'origin not allowed' }); return false; }
+    if (String((req && req.method) || 'GET').toUpperCase() !== method) { send(res, 405, { error: 'method not allowed' }); return false; }
+    return true;
+  };
+  let updating = false;
+  const routes = [
+    {
+      path: '/dsh-restart/check-update',
+      label: '检查更新接口',
+      handler: async (req, res) => {
+        if (!guard(req, res, 'GET')) return;
+        const current = pluginVersion();
+        const r = await fetchLatestRelease();
+        if (!r.ok) {
+          log('检查更新失败：' + r.why);
+          return send(res, 200, { ok: false, why: r.why, current, url: RELEASES_URL });
+        }
+        const diff = cmpVersion(r.latest, current);
+        const out = { ok: true, current, latest: r.latest, hasUpdate: diff > 0, behind: diff < 0, url: r.url, publishedAt: r.publishedAt };
+        log('检查更新：当前 ' + current + '，最新 ' + r.latest + '，hasUpdate=' + out.hasUpdate);
+        return send(res, 200, out);
+      },
+    },
+    {
+      path: '/dsh-restart/do-update',
+      label: '执行更新接口',
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return;
+        if (updating) return send(res, 200, { ok: false, updated: false, busy: true, why: '已经有一个更新在进行中，稍等它结束', url: RELEASES_URL, current: pluginVersion() });
+        updating = true;
+        const current = pluginVersion();
+        try {
+          log('更新：开始（当前 v' + current + '）');
+          const r = await runUpdate({ current, pluginDir: here, workRoot: join(restartRoot(), 'update-tmp'), log });
+          log('更新：' + (r.ok ? (r.updated ? '成功 v' + current + ' → v' + r.to + '（' + r.files + ' 个文件，重启 DSH 后生效）' : '已是最新 v' + current) : '失败（' + r.stage + '）：' + r.why));
+          return send(res, 200, r);
+        } catch (e) {
+          log('更新：异常 ' + (e && e.message ? e.message : e));
+          return send(res, 200, { ok: false, updated: false, why: String(e && e.message ? e.message : e), url: RELEASES_URL, current });
+        } finally {
+          updating = false;
+        }
+      },
+    },
+  ];
+  const registerOne = (route, n) => {
     let ws;
     try { ws = ctx.get && ctx.get('webServer'); } catch (e) {}
     if (ws && typeof ws.register === 'function') {
-      const route = { kind: 'exact', path: ROUTE_PATH, handler };
+      const r = { kind: 'exact', path: route.path, handler: route.handler };
       try {
-        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route)); else ws.register(route);
-        log('已注册检查更新接口 ' + ROUTE_PATH);
+        if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(r)); else ws.register(r);
+        log('已注册' + route.label + ' ' + route.path);
         return;
-      } catch (e) { log('检查更新接口注册失败：' + (e && e.message ? e.message : e)); return; }
+      } catch (e) { log(route.label + '注册失败：' + (e && e.message ? e.message : e)); return; }
     }
-    if (n < 20) setTimeout(() => attempt(n + 1), 1500); else log('检查更新接口放弃注册：webServer 一直不可用');
+    if (n < 20) setTimeout(() => registerOne(route, n + 1), 1500); else log(route.label + '放弃注册：webServer 一直不可用');
   };
-  attempt(0);
+  for (const r of routes) registerOne(r, 0);
 }
 
 // 1.1.0：客户端半的草稿心跳（开火前体检用）与阶段计时（clientBoot / pendingInjected / autoSubmitted）
