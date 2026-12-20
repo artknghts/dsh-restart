@@ -307,6 +307,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **1.1.4**：重新把重启过程中的控制台窗口藏起来。后摇拉起 DSH 的计划任务原来直接跑 `powershell.exe`（0.3.7 起按当时要求改成可见），每次重启都会弹一个处理框；现在改成用 `scripts/relaunch-hidden.vbs` 经 `wscript.exe`（GUI 子系统，不带控制台）隐藏启动 `relaunch.ps1`，`relaunch.ps1` 再用 `explorer.exe` 拉开 DSH；老版本同步的目录里若还没有 vbs，自动退回带 `-WindowStyle Hidden` 的写法。开火前体检里的子进程查询（`listHostChildren`）也补了 `-WindowStyle Hidden`。
 - **1.1.3**：「检查更新」按钮从只查升级为能真的发起更新。点一下 → 读 GitHub 最新 release → 有新版就直接下载并替换插件文件（`lib/update.mjs`：下载三路线兜底 release 附件 / codeload zipball / api zipball，解压两路线兜底 `tar.exe` / PowerShell `Expand-Archive`，校验 package.json 的包名、版本和必需文件后逐文件覆盖，先备份、拷贝出错回滚）；成功提示「更新成功：已从 vX 更新到 vY，重启 DSH 后生效」，失败提示失败原因 + 当前仍是哪个版本 + 手动下载地址（`https://github.com/artknghts/dsh-restart/releases`）。新增 `POST /dsh-restart/do-update` 接口（同源、只接受 POST、同一时刻只允许一个更新）；检查更新失败也带手动下载地址。
 - **1.1.2**：1.1.1 验收：阶段计时数字已经出来（前摇 11.9s / 退出 5.5s / 后摇 20.7s / 拉起 0.8s / 触发到界面 51.2s），但开火前体检里草稿一行仍是「草稿状态未知（客户端没有上报）」。查下来是渲染进程的定时器被节流（实验：一次 `setTimeout(consume, 3000)` 实际 4 分多钟后才到；窗口不在前台时 Chromium 会把定时器约到每分钟一次），10 秒的「新鲜线」太短。修：① 新鲜线放宽到 2 分钟；② 输入框 `input` 事件（敲字/粘贴/清空）立刻上报一次，不靠定时器；③ 服务端给草稿心跳留痕（状态翻转立刻记、平时每分钟最多一行），以后日志能直接分辨「上报了」和「没上报」。
 - **1.1.1**：1.1.0 验收后补两处：① 阶段计时汇总里前摇/退出/后摇/拉起/窗口全是「—」——PowerShell 侧写的是 ISO 字符串，node 侧只认毫秒数；现在两种格式都认（`stageMs`）。② 草稿心跳只在内容变化时才发 POST：启动那一下若撞上 `/dsh-restart/draft` 还没注册就再也不报，草稿放超过 10 秒也会被当成「没上报」；现在没变化也每 3 秒续一次。

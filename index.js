@@ -168,7 +168,7 @@ function dshAgents() {
 function listHostChildren() {
   try {
     const ps = '$p=[int]$env:DSH_RESTART_PPID; Get-CimInstance Win32_Process -Filter "ParentProcessId=$p" | Where-Object { $_.ProcessId -ne $PID } | Select-Object ProcessId,Name | ConvertTo-Json -Compress';
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps], {
       env: Object.assign({}, process.env, { DSH_RESTART_PPID: String(process.pid) }),
       encoding: 'utf8', timeout: 8000, windowsHide: true,
     });

@@ -53,7 +53,15 @@ Say '进程已全部退出'
 
 # 后摇：死透了再隔一会儿拉起，别跟残留句柄抢
 $when = (Get-Date).AddSeconds($RelaunchDelay)
-$act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -File "' + $RelaunchScript + '" -Reason "' + $Reason + '"')
+$reasonSafe = ($Reason -replace '"', "'")
+$vbs = Join-Path (Split-Path -Parent $RelaunchScript) 'relaunch-hidden.vbs'
+if (Test-Path -LiteralPath $vbs) {
+    # wscript.exe is a GUI-subsystem host: no console window at all (relaunch.ps1 itself runs hidden)
+    $act = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument ('//B //Nologo "' + $vbs + '" "' + $RelaunchScript + '" "' + $reasonSafe + '"')
+} else {
+    # fallback when scripts dir was synced by an older version (no vbs yet)
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $RelaunchScript + '" -Reason "' + $reasonSafe + '"')
+}
 $trg = New-ScheduledTaskTrigger -Once -At $when
 Register-ScheduledTask -TaskName 'DshRelaunchOnce' -Action $act -Trigger $trg -Force -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable) | Out-Null
 Say ("已登记一次性任务 DshRelaunchOnce，计划 " + $when.ToString('HH:mm:ss') + ' 拉起')
