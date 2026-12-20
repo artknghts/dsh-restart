@@ -229,14 +229,26 @@ function spawnRestart(delaySeconds, reason, meta = {}) {
     });
     log('阶段计时已开卷：' + join(restartRoot(), 'last-cycle.json'));
   } catch (e) { log('写阶段计时文件失败：' + (e && e.message ? e.message : e)); }
-  const child = spawn(
-    'cmd.exe',
-    ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
-     '-DelaySeconds', String(delaySeconds), '-RelaunchDelay', String(cfg.relaunchDelaySec), '-GracefulWait', String(cfg.gracefulWaitSec),
-     '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
-     '-FromTicket', t],
-    { detached: true, stdio: 'ignore', windowsHide: true },
-  );
+  // 1.1.5：detached 的 cmd.exe + windowsHide 在 Windows Terminal 当默认终端时照样会弹可见窗口（实测 +1.5s 出现）。
+  // 改成 detached 的 wscript.exe（GUI 子系统，无控制台）代启：vbs 用 WshShell.Run(..., 0, False) + -WindowStyle Hidden
+  // 拉起 powershell，全程不创建可见控制台；wscript 会脱离宿主 job 存活。没有 vbs（老版本同步过去的脚本）时回退旧写法。
+  const HIDDEN_VBS = join(here, 'scripts', 'restart-hidden.vbs');
+  let child;
+  if (existsSync(HIDDEN_VBS)) {
+    // 参数逐个交给 wscript，由 vbs 自己拼带引号的命令行（预先拼成一整串再当单个参数传，引号会被吃掉、带空格的原因会被截断）
+    child = spawn('wscript.exe', ['//B', '//Nologo', HIDDEN_VBS, RESTART_PS1,
+      String(delaySeconds), String(cfg.relaunchDelaySec), String(cfg.gracefulWaitSec), safeReason, RELAUNCH_PS1, t],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+  } else {
+    child = spawn(
+      'cmd.exe',
+      ['/c', 'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', RESTART_PS1,
+       '-DelaySeconds', String(delaySeconds), '-RelaunchDelay', String(cfg.relaunchDelaySec), '-GracefulWait', String(cfg.gracefulWaitSec),
+       '-Reason', safeReason, '-RelaunchScript', RELAUNCH_PS1,
+       '-FromTicket', t],
+      { detached: true, stdio: 'ignore', windowsHide: true },
+    );
+  }
   child.on('error', (e) => log('spawn 出错：' + (e && e.message ? e.message : e)));
   child.on('exit', (code, sig) => log('restart.ps1 已退出 code=' + code + ' signal=' + sig));
   child.unref();
@@ -533,7 +545,7 @@ function readScriptConfig(pickFile) {
     if (chosen && !existsSync(join(dir, chosen))) { resolve({ ok: false, why: '找不到脚本 ' + chosen }); return; }
     let child;
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', file], { windowsHide: true });
+      child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', file], { windowsHide: true });
     } catch (e) { resolve({ ok: false, why: '启动 PowerShell 失败：' + String((e && e.message) || e) }); return; }
     let out = '';
     let err = '';
@@ -747,6 +759,7 @@ function readGithubToken() {
   } catch {}
   try {
     const r = spawnSync('git', ['credential', 'fill'], {
+      windowsHide: true,
       input: 'protocol=https\nhost=github.com\n\n',
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
       encoding: 'utf8',
