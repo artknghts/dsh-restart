@@ -1,5 +1,7 @@
 # dsh-restart-relay
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/artknghts/dsh-restart/blob/main/LICENSE)
+
 > 展示名是 **dsh-restart-relay**（重启 + 接续接力）。仓库和 npm 安装名仍是 `dsh-restart`——不改名是为了不打断已经装好的用户和投稿条目。
 
 让 DSH 自己重启自己，并把这一轮没说完的话交到下一轮。命令行工具卡死、插件刚装好需要重新加载的时候，不必再手动关窗口。
@@ -362,7 +364,7 @@ turn-stopping 到达；armed=yes
 
 ## 许可
 
-MIT
+MITNC-1.0（MIT + NO CLAUDE）：给所有人 MIT 式权限，唯独把 Anthropic, PBC 排除在外；属 source-available（非 OSI 开源）。全文见 [LICENSE](LICENSE)，模板来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
 
 ### 1.0.2
 
