@@ -19,6 +19,7 @@ import {
   cycleSummary, unfinishedToolCalls,
 } from './lib/ticket.mjs';
 import { cmpVersion, fetchLatestRelease, runUpdate, RELEASES_URL } from './lib/update.mjs';
+import { readLight, LIGHT_FRESH_MS } from './lib/light.mjs';
 
 // ⚠️ 这个文件**不能有** `export default`。
 // 宿主加载插件时会先走 cordis-plugin-loader 的 `unwrapExports()`：
@@ -1075,6 +1076,42 @@ function registerUpdateRoute(ctx) {
   for (const r of routes) registerOne(r, 0);
 }
 
+// 1.2.0：红绿灯只读接口。客户端在接续自动发送前轮询它，绿了才发。
+function registerLightRoute(ctx) {
+  const ROUTE_PATH = '/dsh-restart/light';
+  const handler = (req, res) => {
+    const send = (code, obj) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(obj));
+      } catch {}
+    };
+    const origin = req && req.headers ? req.headers.origin : undefined;
+    if (origin && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return send(403, { error: 'origin not allowed' });
+    if (String((req && req.method) || 'GET').toUpperCase() !== 'GET') return send(405, { error: 'method not allowed' });
+    let info;
+    try { info = readLight(); } catch (e) { info = { ok: false, ready: false, why: '读红绿灯出错：' + (e && e.message ? e.message : e) }; }
+    return send(200, Object.assign({ freshMs: LIGHT_FRESH_MS }, info));
+  };
+  const attempt = (n) => {
+    try {
+      const ws = ctx.get && ctx.get('webServer');
+      if (ws && typeof ws.register === 'function') {
+        const route = { kind: 'exact', path: ROUTE_PATH, handler };
+        try {
+          if (typeof ctx.effect === 'function') ctx.effect(() => ws.register(route));
+          else ws.register(route);
+          log('已注册红绿灯接口 ' + ROUTE_PATH);
+          return;
+        } catch (e) { log('注册红绿灯接口失败：' + (e && e.message ? e.message : e)); return; }
+      }
+    } catch (e) { log('取 webServer 出错（light）：' + (e && e.message ? e.message : e)); }
+    if (n < 20) setTimeout(() => attempt(n + 1), 1500);
+    else log('红绿灯接口放弃注册：webServer 一直不可用');
+  };
+  attempt(0);
+}
+
 // 1.1.0：客户端半的草稿心跳（开火前体检用）与阶段计时（clientBoot / pendingInjected / autoSubmitted）
 function registerStageRoute(ctx) {
   const tryReg = (path, handler, label) => {
@@ -1128,6 +1165,11 @@ function registerStageRoute(ctx) {
     if (!guard(req, res)) return;
     readJson(req, res, (b) => {
       const name = String((b && b.stage) || '');
+      // 1.2.0：接续自动发送前等红绿灯——客户端每 15 秒最多报一次等待原因
+      if (name === 'lightWait') {
+        try { log('接续等待红绿灯：' + String((b && b.why) || '').slice(0, 200)); } catch {}
+        return send(res, 200, { ok: true });
+      }
       if (!/^(clientBoot|pendingInjected|autoSubmitted)$/.test(name)) return send(res, 400, { ok: false, error: 'unknown stage' });
       const c = logStage(name, Date.now());
       if (c) { try { log(cycleSummary(c)); } catch {} }
@@ -1186,6 +1228,7 @@ export function apply(ctx) {
   registerBudgetRoute(ctx);
   registerReestimateRoute(ctx);
   registerStageRoute(ctx);
+  registerLightRoute(ctx);
   try { mkdirSync(join(restartRoot(), 'pending'), { recursive: true }); } catch {}
   try {
     const s = syncScripts();
