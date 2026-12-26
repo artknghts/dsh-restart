@@ -315,6 +315,9 @@ function registerPendingRoute(ctx) {
       offPeakOutputPerM: cfg.offPeakOutputPerM,
       hasPending: !!rec,
       pendingId: rec ? rec.id : null,
+      // 1.2.1：接续记录属于哪个会话（客户端据此切回发起重启的会话；没有就空串，退化为旧行为）
+      pendingSessionId: rec ? String(rec.sessionId || '') : '',
+      pendingWorkspace: rec ? String(rec.cwd || '') : '',
       restartArmed: !!(ticket && ticket.isArmed()),
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
