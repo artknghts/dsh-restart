@@ -17,7 +17,7 @@ function ok(name, cond) {
 console.log('== 1.2.1 接续只回填到发起重启的会话 ==');
 
 // 版本与文档
-ok('版本一致：package / plugin / client', pkg.version === '1.2.1' && plugin.version === '1.2.1' && client.includes('var VERSION = "1.2.1";'));
+ok('版本一致：package / plugin / client', /^1\.2\.\d+$/.test(pkg.version) && plugin.version === pkg.version && client.includes('var VERSION = "' + pkg.version + '";'));
 ok('README 记了 1.2.1', /\*\*1\.2\.1\*\*/.test(readme) && /pendingSessionId/.test(readme) && /openSession/.test(readme));
 
 // 宿主：快照带上记录归属

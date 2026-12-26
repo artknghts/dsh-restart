@@ -227,7 +227,7 @@ restart_dsh({
 
 - **它干什么**：每 5 秒探一次压缩代理的 `/__bili/health`，在输入框工具栏显示一颗红绿灯，并把状态写到 `$DSH_HOME\bili-light\state.json`（`$DSH_HOME` 默认 `%USERPROFILE%\.dsh`）。
 - **dsh-restart 怎么用**：1.2.0 起，接续自动发送前先读这个状态文件（`GET /dsh-restart/light`，读文件的是 `lib/light.mjs`）：`light === "green"` 且 `checking === false` 且 20 秒内更新过，才按回车发送；没绿就等，不绕过。状态文件不存在时按「未就绪」算。
-- **装法**：跟 dsh-restart 一样单独装 `dsh-bili-light`，再加进 profile 的 `dsh.profile.bundles`。不装它，重启和回填照常，但自动发送会一直等红绿灯（字已经在输入框里，按回车可以手动发）。
+- **装法**：跟 dsh-restart 一样单独装 `dsh-bili-light`，再加进 profile 的 `dsh.profile.bundles`。不装它：重启、回填、自动发送都照常（不看红绿灯）；装了它：自动发送前等绿灯就绪，没绿就等。
 
 ## 设置面板（1.0.1）
 
@@ -316,6 +316,8 @@ turn-stopping 到达；armed=yes
 - 默认的可执行文件路径是 `D:\deepseek H\DeepSeek Harness.exe`，装在别处改配置文件里的 `exePath`（0.3.11 起），不必再动脚本。
 
 ## 版本要点
+
+- **1.2.2**：没装 `dsh-bili-light` 时自动发送不再等红绿灯。`GET /dsh-restart/light` 在 state 文件不存在时返回 `exists=false`：客户端 `waitLightThenSubmit` 见到 `exists=false` 就跳过等待、直接按回车发送（标记 `DSHRESTART_LIGHT_SKIP`）；装了但未就绪（`exists=true` 且 `ready=false`）仍每 1.5 秒等一次，不绕过。
 
 - **1.2.1**：接续记录只回填到「发起重启的那个会话」。`GET /dsh-restart/pending` 新增 `pendingSessionId`（记录归属的会话 id）；客户端启动时先看当前窗口打开的会话（`localStorage` 的 `dsh.sessions.current.sessionId`），不一样就用 `uiWorkspace.openSession(...)` 切回发起重启的会话再回填；切不过去就跳过（标记 `DSHRESTART_RESTORE_SKIP wrong-session …`）且不消费记录、4 秒后重试（最多 8 次），**绝不把接续文本填进别的会话，更不在别的会话里自动发送**。消费记录时带上记录 id（`{consume:true, id}`），只清这一条；自动发送前与等待红绿灯期间也会核对当前会话，用户切走会话就放弃本次自动发送。
 - **1.2.0**：接续自动发送前先看红绿灯（依赖 dsh-bili-light，不做不看红绿灯的通用版）。重启后把接续文本回填进输入框，原先固定 1.2 秒后自动发送；长会话刚重启时上下文还在加载 / 压缩代理未就绪，发送会 400（CONTEXT_WINDOW_EXCEEDED）。现在改成轮询宿主新增的只读接口 `GET /dsh-restart/light`（宿主读 `$DSH_HOME\bili-light\state.json`，判定 `light === "green" && checking === false && (now - updatedAt) < 20000`；超过 20 秒没更新按未就绪算），判定可以发才按回车/点发送；没绿就每 1.5 秒再看，一直等、不绕过。等待原因写进 localStorage 标记（`DSHRESTART_SUBMIT_WAIT`），并在变化或每 15 秒报到插件日志（「接续等待红绿灯：…」）；等绿期间输入框若被用户清空或已发出，就放弃本次自动发送。既有的防循环 / 余额 / 预算 / 谷时检查仍在发送那一刻执行。
