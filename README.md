@@ -221,6 +221,14 @@ restart_dsh({
 
 实现上写的是「插入当前打开的输入框」，没用宿主的内部草稿接口。取舍：内部接口（`conversation.input.for(actx).setDraft`）要会话 id，插件层拿不到「当前会话」；插入法不需要 id，代价是框里已有 chip 或附件时 `full` 会整框重写。
 
+## 可选补充：红绿灯（dsh-bili-light）
+
+红绿灯是**另一个仓库、另一个插件**：[dsh-bili-light](https://github.com/artknghts/dsh-bili-light)。它跟 dsh-restart 分开装（同一个 profile 里各自是独立的 bundle），两边不互相引用代码、package.json 也不互相依赖。它依赖的是 billion-context 的压缩代理。
+
+- **它干什么**：每 5 秒探一次压缩代理的 `/__bili/health`，在输入框工具栏显示一颗红绿灯，并把状态写到 `$DSH_HOME\bili-light\state.json`（`$DSH_HOME` 默认 `%USERPROFILE%\.dsh`）。
+- **dsh-restart 怎么用**：1.2.0 起，接续自动发送前先读这个状态文件（`GET /dsh-restart/light`，读文件的是 `lib/light.mjs`）：`light === "green"` 且 `checking === false` 且 20 秒内更新过，才按回车发送；没绿就等，不绕过。状态文件不存在时按「未就绪」算。
+- **装法**：跟 dsh-restart 一样单独装 `dsh-bili-light`，再加进 profile 的 `dsh.profile.bundles`。不装它，重启和回填照常，但自动发送会一直等红绿灯（字已经在输入框里，按回车可以手动发）。
+
 ## 设置面板（1.0.1）
 
 DSH 设置页左侧多一项「自动重启」，点开就是表单，不用手改 JSON：
