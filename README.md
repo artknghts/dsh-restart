@@ -179,7 +179,8 @@ Remove-Item "$env:DSH_HOME\restart-dsh.log" -Force -ErrorAction SilentlyContinue
   - `dataSaved`：要交付的东西都已落盘（本次无需落盘也签 true）
   - `outputDone`：这一轮要说的话已写完（重启会掐断未发出的回复）
   - `pendingWritten`：已经判断过要不要留接续记录，需要就写了、不需要也算签过
-- `pending`：可选的接续内容。写了就落盘并在重启后注入新会话；留空则在记录里注明“本次无需接续”。
+- `pending`：可选的接续内容。写了就落盘并在重启后注入新会话；留空则**不写接续记录**——重启后没有东西可回填，也不会自动执行（1.2.3 起；之前会写一条「本次重启：判定无需接续」的占位记录，已取消）。留空时还会顺手清掉这个会话遗留的旧热备。
+- `autoExecute`：可选，工作票第 4 项——本次重启后要不要自动执行接续。`false` = 只回填到输入框、不自动发送（即使用户设置页开着「自动发送」）；不填 / `true` = 跟随设置页 `autoSubmit`。只有写了 `pending` 才有效。值写进接续记录的 `autoExecute` 字段，客户端以记录为准（`GET /dsh-restart/pending` 快照里的 `pendingAutoExecute`）。
 - `reason`：写进日志的重启原因。
 - `cwd`：接续记录注入哪个工作区的 `AGENTS.md`，默认取调用者所在会话的工作区。
 
@@ -307,6 +308,22 @@ turn-stopping 到达；armed=yes
 
 **失败分支**：① 拉起后 60 秒还没见到 DSH 进程 → 记 failure（`launch`）、补拉一次；再没有就写 `%DSH_HOME%\restart-dsh\last-failure.txt`；② 进程起来了但 60 秒没窗口 → 记 failure（`window`）、补拉一次；仍无窗口 → 写 `last-failure.txt`；③ 重启后 90 秒接续还在热备里没被领走 → 记 failure（`pending`）并写日志——**内容没丢**，`AGENTS.md` 已注入，可用 `pending_read` / `pending_clear` 处理。
 
+## 可选下载：engram 整理定时器体检（extras/）
+
+仓库里的 `extras/engram-consolidation-check.mjs` 是**可选下载**，不在 npm 安装包里，也不随「生成 / 覆盖 / 读取」同步到 `restart-dsh\scripts\`。要用就从仓库拿（[raw 文件](https://raw.githubusercontent.com/artknghts/dsh-restart/main/extras/engram-consolidation-check.mjs)）。
+
+它只回答一件事：如果现在重启 DSH，启动满 `consolidation.startupDelayMs`（本机是 10 分钟）后，`@kenz1117/dsh-engram` 的整理任务会真跑还是直接跳过。
+
+```powershell
+node extras/engram-consolidation-check.mjs          # 人看的结论
+node extras/engram-consolidation-check.mjs --json   # 机器看的
+```
+
+- 只读：不改配置、不改库、不触发整理。需要 Node ≥ 22.5（DSH 自带的 Node 24 可以直接跑）。
+- **只对 dsh-engram 的 `user.db` 整理定时器这一部分有效**；其它插件、其它数据库（shared / 项目库）不在范围内。
+- 依据 dsh-engram 0.13.25 的代码：只有「上次整理（`op_log` 里 `op='consolidation'`）之后出现过内容变更类操作（write / update / forget 等）」时才会真跑，否则定时器到点也只打印一行 skipped。
+- 可选参数：`--home <DSH_HOME>`（默认环境变量 `DSH_HOME` 或 `%USERPROFILE%\.dsh`）、`--profile <名字>`（默认 `desktop`）。
+
 ## 已知限制
 
 - 仅 Windows（依赖 PowerShell 与计划任务）。
@@ -317,6 +334,7 @@ turn-stopping 到达；armed=yes
 
 ## 版本要点
 
+- **1.2.3**：9.1 + 9.2。① 判定无需接续时不再写「（本次重启：判定无需接续…）」占位记录——`pending` 留空就什么记录都不写，重启后不会回填、更不会自动执行（并清掉本会话遗留的旧热备）；② 工作票第 4 项 `autoExecute`（可选）：由调用方会话自己决定，`false` = 本次只回填、不自动发送；不填 / `true` = 跟随设置页「自动发送」。写进接续记录 `autoExecute` 字段，快照带 `pendingAutoExecute`，客户端 `run()` 只有在 `autoSubmit === 'on'` 且 `pendingAutoExecute !== false` 时才排自动发送，否则记 `DSHRESTART_SUBMIT_SKIP 工作票本次不自动执行`；`pending_read`/`describe` 会注明「不自动执行」。老记录缺该字段按 `true`（跟随设置页）。③ 仓库新增可选下载 `extras/engram-consolidation-check.mjs`（不在安装包、不同步到脚本版）：只读检查 dsh-engram 的 `user.db` 整理定时器在下次重启后会不会真跑（只对 engram 的 user.db 整理这一部分有效）。
 - **1.2.2**：没装 `dsh-bili-light` 时自动发送不再等红绿灯。`GET /dsh-restart/light` 在 state 文件不存在时返回 `exists=false`：客户端 `waitLightThenSubmit` 见到 `exists=false` 就跳过等待、直接按回车发送（标记 `DSHRESTART_LIGHT_SKIP`）；装了但未就绪（`exists=true` 且 `ready=false`）仍每 1.5 秒等一次，不绕过。
 
 - **1.2.1**：接续记录只回填到「发起重启的那个会话」。`GET /dsh-restart/pending` 新增 `pendingSessionId`（记录归属的会话 id）；客户端启动时先看当前窗口打开的会话（`localStorage` 的 `dsh.sessions.current.sessionId`），不一样就用 `uiWorkspace.openSession(...)` 切回发起重启的会话再回填；切不过去就跳过（标记 `DSHRESTART_RESTORE_SKIP wrong-session …`）且不消费记录、4 秒后重试（最多 8 次），**绝不把接续文本填进别的会话，更不在别的会话里自动发送**。消费记录时带上记录 id（`{consume:true, id}`），只清这一条；自动发送前与等待红绿灯期间也会核对当前会话，用户切走会话就放弃本次自动发送。

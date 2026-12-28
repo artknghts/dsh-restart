@@ -318,6 +318,8 @@ function registerPendingRoute(ctx) {
       // 1.2.1：接续记录属于哪个会话（客户端据此切回发起重启的会话；没有就空串，退化为旧行为）
       pendingSessionId: rec ? String(rec.sessionId || '') : '',
       pendingWorkspace: rec ? String(rec.cwd || '') : '',
+      // 1.2.3（9.2）：工作票第 4 项——本次重启后要不要自动执行接续（false = 只回填不自动发送；老记录没这个字段按 true）
+      pendingAutoExecute: rec ? rec.autoExecute !== false : true,
       restartArmed: !!(ticket && ticket.isArmed()),
       pending: rec ? String(rec.pending || '') : '',
       createdAt: rec ? rec.createdAt : null,
@@ -1287,12 +1289,14 @@ export function apply(ctx) {
       + '兜底也保留：钩子没来时 20 秒后核对「本会话的最终输出是否已落盘」（只读武装会话自己的日志，不串别的会话），确认落盘才动手；没落盘就每 5 秒再看，最多 10 分钟，等不到只撤武装、不杀进程。'
       + '调用等价于签一张工作票——三项（dataSaved / outputDone / pendingWritten）必须由你自检后全部签 true；'
       + '某次本来就不需要落盘或不需要接续记录时，照样签 true（判断过、结论是"不需要"，与"没做"不同）。'
-      + 'pending 可选：判定需要接续就写清楚；判定不需要就留空，会在记录里写明"本次无需接续"。',
+      + 'pending 可选：判定需要接续就写清楚；判定不需要就留空——留空时不写接续记录，重启后不会有东西回填，也不会自动执行。'
+      + 'autoExecute 可选（第 4 项）：本次重启后要不要自动执行接续。false = 只回填到输入框、不自动发送（即使用户设置页开着自动发送）；不填 / true = 跟随设置页「自动发送」。只有写了 pending 才有效。',
     parameters: {
       dataSaved: { type: 'boolean', description: '工作票第1项：要交付的都已落盘，或本次无需落盘' },
       outputDone: { type: 'boolean', description: '工作票第2项：本轮要说的话已写完' },
       pendingWritten: { type: 'boolean', description: '工作票第3项：已判断过接续需求，需要就写了、不需要也算签过' },
-      pending: { type: 'string', description: '需要接续时写清楚下一步；判定不需要可留空' },
+      pending: { type: 'string', description: '需要接续时写清楚下一步；判定不需要可留空（留空 = 不写接续记录，重启后不回填也不自动执行）' },
+      autoExecute: { type: 'boolean', description: '工作票第4项（可选）：本次重启后是否允许自动执行接续。false = 只回填不自动发送；不填 / true = 跟随设置页「自动发送」。只有写了 pending 才有效' },
       reason: { type: 'string', description: '为什么重启，写进日志' },
       cwd: { type: 'string', description: '把接续写进哪个工作区的 AGENTS.md，默认当前工作目录' },
     },
@@ -1313,16 +1317,28 @@ export function apply(ctx) {
       // cwd 默认取“调用者所在会话的工作区”，取不到才退回 process.cwd()（后者是 profile 目录）
       const ctxInfo = execContext(exec);
       const cwd = String(args.cwd || ctxInfo.cwd || process.cwd());
-      const finalPending = needContinuation ? pendingText : '（本次重启：判定无需接续。上一轮的上下文请查阅对话记录。）';
-      let rec; let w;
-      try { rec = writePending({ pending: finalPending, reason, cwd, sessionId: ctxInfo.sessionId }); }
-      catch (e) { return '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）'; }
-      attachRoundUsage(rec, ctxInfo.sessionId);
-      try {
-        const sameCwd = listHot().filter((r) => String(r.cwd || '').toLowerCase() === cwd.toLowerCase());
-        w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
+      const autoExecute = args.autoExecute !== false;
+      // 9.1（1.2.3）：判定无需接续时不再写「（本次重启：判定无需接续…）」占位记录——
+      // 没有接续就不该有东西可回填，更不该在重启后被自动执行。顺手把这个会话遗留的旧热备清掉。
+      let rec = null; let w = null;
+      if (needContinuation) {
+        try { rec = writePending({ pending: pendingText, reason, cwd, sessionId: ctxInfo.sessionId, autoExecute }); }
+        catch (e) { return '写入接续记录失败：' + (e && e.message ? e.message : e) + '\n（工作票未生效，也没有武装重启。）'; }
+        attachRoundUsage(rec, ctxInfo.sessionId);
+        try {
+          const sameCwd = listHot().filter((r) => String(r.cwd || '').toLowerCase() === cwd.toLowerCase());
+          w = ensureAgentsBlock(cwd, sameCwd.length > 0 ? sameCwd : [rec]);
+        }
+        catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
+      } else {
+        try {
+          const removed = clearPending({ sessionId: ctxInfo.sessionId });
+          if (removed.length > 0) {
+            const rest = listHot().filter((r) => String(r.cwd || '').toLowerCase() === cwd.toLowerCase());
+            w = rest.length > 0 ? ensureAgentsBlock(cwd, rest) : removeAgentsBlock(cwd);
+          }
+        } catch {}
       }
-      catch (e) { w = { ok: false, reason: String(e && e.message ? e.message : e) }; }
       // 1.1.0：武装交给状态机（lib/ticket.mjs）：只认本会话的 turn-stopping / 输出落盘；
       // 放行前先等别的会话空闲（跨会话保活）+ 开火前体检；钩子没来 20 秒后只读本会话日志核对落盘，最多等 10 分钟。
       const childrenAtArm = listHostChildren();
@@ -1337,10 +1353,12 @@ export function apply(ctx) {
         '  [x] dataSaved',
         '  [x] outputDone',
         '  [x] pendingWritten',
-        needContinuation ? '接续：已写入 ' + rec.path : '接续：判定无需接续（记录中已注明）',
-        w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason),
-        '已武装：等本会话回合结束（turn-stopping）→ 等其他会话空闲 → 开火前体检（未完成的工具调用 / 输入框未发送草稿 / 签票后新冒出的子进程）→ 10 秒后关进程、20 秒后拉起；若钩子没来，20 秒后只核对本会话日志里「最终输出是否已落盘」，确认落盘才动手，最多等 10 分钟，等不到只撤武装不杀进程。反悔请调用 pending_clear。',
       ];
+      lines.push(needContinuation
+        ? ('接续：已写入 ' + rec.path + (autoExecute ? '' : '（工作票签了不自动执行：重启后只回填，不自动发送）'))
+        : '接续：判定无需接续（不写接续记录；重启后不会回填、不会自动执行）');
+      if (w) lines.push(w.ok ? ('已注入 ' + w.file + '，重启后新会话可见。') : ('注入 AGENTS.md 失败：' + w.reason));
+      lines.push('已武装：等本会话回合结束（turn-stopping）→ 等其他会话空闲 → 开火前体检（未完成的工具调用 / 输入框未发送草稿 / 签票后新冒出的子进程）→ 10 秒后关进程、20 秒后拉起；若钩子没来，20 秒后只核对本会话日志里「最终输出是否已落盘」，确认落盘才动手，最多等 10 分钟，等不到只撤武装不杀进程。反悔请调用 pending_clear。');
       if (startupNote) lines.push('（启动提示：' + startupNote + '）');
       return lines.join('\n');
     },

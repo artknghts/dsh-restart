@@ -16,7 +16,7 @@ function ok(name, cond) {
 }
 
 console.log('== 1.2.2 静态检查 ==');
-ok('版本一致：package / plugin / client = 1.2.2', pkg.version === '1.2.2' && plugin.version === '1.2.2' && clientSrc.includes('var VERSION = "1.2.2";'));
+ok('版本一致：package / plugin / client（1.2.x 随版本走）', /^1\.2\.\d+$/.test(pkg.version) && plugin.version === pkg.version && clientSrc.includes('var VERSION = "' + pkg.version + '";'));
 ok('README 记了 1.2.2 与 exists=false', /\*\*1\.2\.2\*\*/.test(readme) && /exists=false/.test(readme) && /没装 `dsh-bili-light`/.test(readme));
 ok('客户端有 exists === false 分支', clientSrc.includes('d.exists === false') && clientSrc.includes('DSHRESTART_LIGHT_SKIP'));
 ok('light.mjs judgeLight(null) 仍返回 exists=false、ready=false', (await import('../lib/light.mjs')).judgeLight(null, 1).exists === false && (await import('../lib/light.mjs')).judgeLight(null, 1).ready === false);
